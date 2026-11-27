@@ -1108,7 +1108,6 @@ impl MySqlBuilderExt for kite_sql::db::DataBaseBuilder {
         let mysql_dialect = Arc::new(MySqlDialect::new());
         self.register_dialect(mysql_dialect)
             .default_dialect(DIALECT_MYSQL)
-            .map(|builder| builder.with_function_pack(Arc::new(MySqlFunctions)))
     }
 }
 

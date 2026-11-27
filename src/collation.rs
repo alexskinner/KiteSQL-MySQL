@@ -23,12 +23,14 @@
 //! punctuation and symbols keep their code point order rather than the UCA's (where all
 //! punctuation sorts before digits), and there are no contractions or per-language rules.
 
+#[cfg(feature = "hook-collation")]
 use kite_sql::types::collation::TextCollation;
 use std::borrow::Cow;
 
 /// The name tables created under this collation are marked with.
 pub const UTF8MB4_0900_AI_CI: &str = "utf8mb4_0900_ai_ci";
 
+#[cfg(feature = "hook-collation")]
 pub fn utf8mb4_0900_ai_ci() -> TextCollation {
     TextCollation::new(UTF8MB4_0900_AI_CI, key)
 }

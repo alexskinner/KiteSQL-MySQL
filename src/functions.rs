@@ -12,81 +12,94 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MySQL-specific scalar functions, installed by [`MySqlFunctions`].
+//! MySQL-specific scalar functions, loaded via [`MySqlFunctions::scalar_functions`].
 
 use kite_sql::errors::DatabaseError;
-use kite_sql::expression::function::scala::ScalarFunctionImpl;
-use kite_sql::expression::function::{FunctionSummary, PersistencePolicy};
-use kite_sql::expression::TypeCast;
+use kite_sql::expression::function::scala::{FuncMonotonicity, ScalarFunctionImpl};
+use kite_sql::expression::function::FunctionSummary;
 use kite_sql::planner::{ExprRef, MetaArena};
 use kite_sql::types::tuple::Input;
 use kite_sql::types::value::DataValue;
 use kite_sql::types::{CharLengthUnits, LogicalType};
-use kite_sql::{FunctionPack, FunctionRegistry};
 use std::sync::Arc;
 
 const TEXT: LogicalType = LogicalType::Varchar(None, CharLengthUnits::Characters);
 
-/// The MySQL function pack. `with_mysql()` installs it.
+const ISNULL_ARG_TYPES: &[LogicalType] = &[
+    LogicalType::Boolean,
+    LogicalType::Tinyint,
+    LogicalType::Smallint,
+    LogicalType::Integer,
+    LogicalType::Bigint,
+    LogicalType::UTinyint,
+    LogicalType::USmallint,
+    LogicalType::UInteger,
+    LogicalType::UBigint,
+    LogicalType::Float,
+    LogicalType::Double,
+    LogicalType::Decimal(None, None),
+    TEXT,
+    LogicalType::Date,
+    LogicalType::DateTime,
+    LogicalType::SqlNull,
+];
+
+/// MySQL scalar functions for `Database::load(CatalogKind::ScalarFunction(..))`.
 #[derive(Debug, Default)]
 pub struct MySqlFunctions;
 
-impl FunctionPack for MySqlFunctions {
-    fn name(&self) -> &str {
-        "mysql"
-    }
+impl MySqlFunctions {
+    /// Scalar functions to load via `Database::load(CatalogKind::ScalarFunction(..))`.
+    pub fn scalar_functions() -> Vec<Arc<dyn ScalarFunctionImpl>> {
+        let mut functions: Vec<Arc<dyn ScalarFunctionImpl>> = vec![
+            Replace::new(),
+            Length::new(TEXT),
+            Hex::new(TEXT),
+            SubstringIndex::new(),
+            Locate::new(2),
+            Locate::new(3),
+            Instr::new(),
+            FindInSet::new(),
+            Left::new(),
+            Right::new(),
+            Lpad::new(),
+            Rpad::new(),
+            Repeat::new(),
+            Reverse::new(),
+            Ltrim::new(),
+            Rtrim::new(),
+            Uuid::new(),
+            Round::new(),
+            Round::new_with_decimals(),
+            IntegerDivide::new(),
+        ];
 
-    fn install(&self, registry: &mut FunctionRegistry) -> Result<(), DatabaseError> {
-        registry.register_scalar(Replace::new())?;
-
-        // LENGTH: accepts any type (TEXT signature, converts numerics to string)
-        registry.register_scalar(Length::new(TEXT))?;
-
-        // HEX: accepts any type (TEXT signature, handles numerics specially)
-        registry.register_scalar(Hex::new(TEXT))?;
-
-        // CONCAT: truly variadic with runtime arity check (minimum 1 arg)
-        registry.register_scalar(Concat::new())?;
-
-        // CONCAT_WS: truly variadic with runtime arity check (minimum 2 args)
-        registry.register_scalar(ConcatWs::new())?;
-
-        registry.register_scalar(SubstringIndex::new())?;
-        registry.register_scalar(Locate::new(2))?;
-        registry.register_scalar(Locate::new(3))?;
-        registry.register_scalar(Instr::new())?;
-        registry.register_scalar(FindInSet::new())?;
-        // POSITION is handled by core evaluator (PR #38), don't register here
-        registry.register_scalar(Left::new())?;
-        registry.register_scalar(Right::new())?;
-        registry.register_scalar(Lpad::new())?;
-        registry.register_scalar(Rpad::new())?;
-        registry.register_scalar(Repeat::new())?;
-        registry.register_scalar(Reverse::new())?;
-        registry.register_scalar(Ltrim::new())?;
-        registry.register_scalar(Rtrim::new())?;
-        registry.register_scalar(Uuid::new())?;
-
-        // GREATEST/LEAST: truly variadic with runtime arity check (minimum 2 args)
-        registry.register_scalar(Greatest::new())?;
-        registry.register_scalar(Least::new())?;
-
-        // ROUND: single registration handles both 1 and 2 args via accepts_any_args
-        registry.register_scalar(Round::new_variadic())?;
-        registry.register_scalar(IntegerDivide::new())?;
-
-        // ISNULL(expr): 1 when expr is NULL, else 0 (an integer, never NULL).
-        registry.register_scalar(IsNull::new())?;
-
-        // LAST_INSERT_ID() and LAST_INSERT_ID(expr); a host that registered its own keeps it.
-        for with_arg in [false, true] {
-            match registry.register_scalar(crate::auto_increment::LastInsertId::new(with_arg)) {
-                Ok(()) | Err(DatabaseError::FunctionAlreadyExists(_)) => {}
-                Err(err) => return Err(err),
-            }
+        for arity in 1..=8 {
+            functions.push(Concat::new(arity));
+        }
+        for arity in 2..=8 {
+            functions.push(ConcatWs::new(arity));
+        }
+        for arg_type in ISNULL_ARG_TYPES {
+            functions.push(IsNull::new(arg_type.clone()));
         }
 
-        Ok(())
+        #[cfg(feature = "hook-functions")]
+        {
+            functions.push(Concat::new_variadic());
+            functions.push(ConcatWs::new_variadic());
+            functions.push(Greatest::new());
+            functions.push(Least::new());
+            functions.push(Round::new_variadic());
+        }
+
+        #[cfg(feature = "hook-identity")]
+        {
+            functions.push(crate::auto_increment::LastInsertId::new(false));
+            functions.push(crate::auto_increment::LastInsertId::new(true));
+        }
+
+        functions
     }
 }
 
@@ -152,7 +165,6 @@ impl Replace {
             summary: FunctionSummary {
                 name: "replace".into(),
                 arg_types: vec![TEXT, TEXT, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -188,7 +200,7 @@ impl ScalarFunctionImpl for Replace {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -206,10 +218,10 @@ impl Length {
             summary: FunctionSummary {
                 name: "length".into(),
                 arg_types: vec![arg_type],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
+
 }
 
 impl ScalarFunctionImpl for Length {
@@ -239,10 +251,11 @@ impl ScalarFunctionImpl for Length {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
         true
     }
@@ -252,16 +265,31 @@ impl ScalarFunctionImpl for Length {
 #[derive(Debug)]
 pub struct Concat {
     summary: FunctionSummary,
+    #[cfg(feature = "hook-functions")]
+    variadic: bool,
 }
 
 impl Concat {
-    pub fn new() -> Arc<Self> {
+    pub fn new(arity: usize) -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "concat".into(),
-                arg_types: vec![TEXT], // Placeholder, actual count checked at runtime
-                persistence: PersistencePolicy::Durable,
+                arg_types: vec![TEXT; arity],
             },
+            #[cfg(feature = "hook-functions")]
+            variadic: false,
+        })
+    }
+
+    /// Runtime-arity registration (fork hook).
+    #[cfg(feature = "hook-functions")]
+    pub fn new_variadic() -> Arc<Self> {
+        Arc::new(Self {
+            summary: FunctionSummary {
+                name: "concat".into(),
+                arg_types: vec![TEXT],
+            },
+            variadic: true,
         })
     }
 }
@@ -296,16 +324,22 @@ impl ScalarFunctionImpl for Concat {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
-        true
+        self.variadic
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_arity(&self, n: usize) -> bool {
-        n >= 1
+        if self.variadic {
+            n >= 1
+        } else {
+            n == self.summary.arg_types.len()
+        }
     }
 }
 
@@ -314,16 +348,31 @@ impl ScalarFunctionImpl for Concat {
 #[derive(Debug)]
 pub struct ConcatWs {
     summary: FunctionSummary,
+    #[cfg(feature = "hook-functions")]
+    variadic: bool,
 }
 
 impl ConcatWs {
-    pub fn new() -> Arc<Self> {
+    pub fn new(arity: usize) -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "concat_ws".into(),
-                arg_types: vec![TEXT, TEXT], // Placeholder, actual count checked at runtime
-                persistence: PersistencePolicy::Durable,
+                arg_types: vec![TEXT; arity],
             },
+            #[cfg(feature = "hook-functions")]
+            variadic: false,
+        })
+    }
+
+    /// Runtime-arity registration (fork hook).
+    #[cfg(feature = "hook-functions")]
+    pub fn new_variadic() -> Arc<Self> {
+        Arc::new(Self {
+            summary: FunctionSummary {
+                name: "concat_ws".into(),
+                arg_types: vec![TEXT, TEXT],
+            },
+            variadic: true,
         })
     }
 }
@@ -363,16 +412,22 @@ impl ScalarFunctionImpl for ConcatWs {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
-        true
+        self.variadic
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_arity(&self, n: usize) -> bool {
-        n >= 2
+        if self.variadic {
+            n >= 2
+        } else {
+            n == self.summary.arg_types.len()
+        }
     }
 }
 
@@ -388,7 +443,6 @@ impl SubstringIndex {
             summary: FunctionSummary {
                 name: "substring_index".into(),
                 arg_types: vec![TEXT, TEXT, LogicalType::Integer],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -470,7 +524,7 @@ impl ScalarFunctionImpl for SubstringIndex {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -493,7 +547,6 @@ impl Locate {
             summary: FunctionSummary {
                 name: "locate".into(),
                 arg_types,
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -561,7 +614,7 @@ impl ScalarFunctionImpl for Locate {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -579,7 +632,6 @@ impl Instr {
             summary: FunctionSummary {
                 name: "instr".into(),
                 arg_types: vec![TEXT, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -619,7 +671,7 @@ impl ScalarFunctionImpl for Instr {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -638,7 +690,6 @@ impl FindInSet {
             summary: FunctionSummary {
                 name: "find_in_set".into(),
                 arg_types: vec![TEXT, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -660,9 +711,9 @@ impl ScalarFunctionImpl for FindInSet {
         if list.is_empty() {
             return Ok(DataValue::Int32(0));
         }
-        let position = list
-            .split(',')
-            .position(|item| kite_sql::types::collation::text_eq(item, &needle));
+        let position = list.split(',').position(|item| {
+            crate::collation::key(item) == crate::collation::key(&needle)
+        });
         Ok(DataValue::Int32(position.map_or(0, |i| i as i32 + 1)))
     }
 
@@ -674,7 +725,7 @@ impl ScalarFunctionImpl for FindInSet {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -690,7 +741,6 @@ impl Left {
             summary: FunctionSummary {
                 name: "left".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -729,7 +779,7 @@ impl ScalarFunctionImpl for Left {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -746,7 +796,6 @@ impl Right {
             summary: FunctionSummary {
                 name: "right".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -786,7 +835,7 @@ impl ScalarFunctionImpl for Right {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -803,7 +852,6 @@ impl Lpad {
             summary: FunctionSummary {
                 name: "lpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -862,7 +910,7 @@ impl ScalarFunctionImpl for Lpad {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -879,7 +927,6 @@ impl Rpad {
             summary: FunctionSummary {
                 name: "rpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -937,7 +984,7 @@ impl ScalarFunctionImpl for Rpad {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -954,7 +1001,6 @@ impl Repeat {
             summary: FunctionSummary {
                 name: "repeat".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -998,7 +1044,7 @@ impl ScalarFunctionImpl for Repeat {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -1015,7 +1061,6 @@ impl Reverse {
             summary: FunctionSummary {
                 name: "reverse".into(),
                 arg_types: vec![TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -1042,7 +1087,7 @@ impl ScalarFunctionImpl for Reverse {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -1059,7 +1104,6 @@ impl Ltrim {
             summary: FunctionSummary {
                 name: "ltrim".into(),
                 arg_types: vec![TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -1086,7 +1130,7 @@ impl ScalarFunctionImpl for Ltrim {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -1103,7 +1147,6 @@ impl Rtrim {
             summary: FunctionSummary {
                 name: "rtrim".into(),
                 arg_types: vec![TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -1130,7 +1173,7 @@ impl ScalarFunctionImpl for Rtrim {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -1148,10 +1191,10 @@ impl Hex {
             summary: FunctionSummary {
                 name: "hex".into(),
                 arg_types: vec![arg_type],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
+
 }
 
 impl ScalarFunctionImpl for Hex {
@@ -1211,10 +1254,11 @@ impl ScalarFunctionImpl for Hex {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
         true
     }
@@ -1232,7 +1276,6 @@ impl Uuid {
             summary: FunctionSummary {
                 name: "uuid".into(),
                 arg_types: vec![],
-                persistence: PersistencePolicy::Transient,
             },
         })
     }
@@ -1257,382 +1300,390 @@ impl ScalarFunctionImpl for Uuid {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
 
-/// Common comparison type of GREATEST/LEAST arguments, following MySQL 8:
-/// - a DATE/DATETIME/TIMESTAMP argument makes the comparison temporal: strings and numbers are
-///   read as dates (`'95-05-05'`, `'20010101'`, `20050505`, `20101213123456`). The type is DATE
-///   when every temporal argument is a DATE, otherwise DATETIME;
-/// - otherwise any string makes it a string comparison, also when numbers are mixed in
-///   (`GREATEST('11', 5, 2)` is `'5'`);
-/// - otherwise any float gives DOUBLE, any decimal DECIMAL, and booleans and integers compare as
-///   the widest integer.
-fn common_type(arg_types: &[LogicalType]) -> LogicalType {
-    use LogicalType::*;
-    let types: Vec<&LogicalType> = arg_types.iter().filter(|t| **t != SqlNull).collect();
-    if types.is_empty() {
-        return TEXT;
-    }
-    let is_temporal = |t: &LogicalType| matches!(t, Date | DateTime | Time(_) | TimeStamp(..));
-    if types.iter().all(|t| is_temporal(t)) && types.iter().all(|t| **t == *types[0]) {
-        return types[0].clone();
-    }
-    let is_text = |t: &LogicalType| matches!(t, Char(..) | Varchar(..));
-    let is_numeric = |t: &LogicalType| {
-        matches!(
-            t,
-            Boolean
-                | Tinyint
-                | UTinyint
-                | Smallint
-                | USmallint
-                | Integer
-                | UInteger
-                | Bigint
-                | UBigint
-                | Float
-                | Double
-                | Decimal(..)
-        )
-    };
-    if types.iter().any(|t| is_temporal(t)) {
-        if types.iter().any(|t| matches!(t, Time(_)))
-            || !types
-                .iter()
-                .all(|t| is_temporal(t) || is_text(t) || is_numeric(t))
-        {
+#[cfg(feature = "hook-functions")]
+mod greatest_least {
+    use super::*;
+
+    /// Common comparison type of GREATEST/LEAST arguments, following MySQL 8:
+    /// - a DATE/DATETIME/TIMESTAMP argument makes the comparison temporal: strings and numbers are
+    ///   read as dates (`'95-05-05'`, `'20010101'`, `20050505`, `20101213123456`). The type is DATE
+    ///   when every temporal argument is a DATE, otherwise DATETIME;
+    /// - otherwise any string makes it a string comparison, also when numbers are mixed in
+    ///   (`GREATEST('11', 5, 2)` is `'5'`);
+    /// - otherwise any float gives DOUBLE, any decimal DECIMAL, and booleans and integers compare as
+    ///   the widest integer.
+    fn common_type(arg_types: &[LogicalType]) -> LogicalType {
+        use LogicalType::*;
+        let types: Vec<&LogicalType> = arg_types.iter().filter(|t| **t != SqlNull).collect();
+        if types.is_empty() {
             return TEXT;
         }
-        return if types.iter().filter(|t| is_temporal(t)).all(|t| **t == Date) {
-            Date
-        } else {
-            DateTime
+        let is_temporal = |t: &LogicalType| matches!(t, Date | DateTime | Time(_) | TimeStamp(..));
+        if types.iter().all(|t| is_temporal(t)) && types.iter().all(|t| **t == *types[0]) {
+            return types[0].clone();
+        }
+        let is_text = |t: &LogicalType| matches!(t, Char(..) | Varchar(..));
+        let is_numeric = |t: &LogicalType| {
+            matches!(
+                t,
+                Boolean
+                    | Tinyint
+                    | UTinyint
+                    | Smallint
+                    | USmallint
+                    | Integer
+                    | UInteger
+                    | Bigint
+                    | UBigint
+                    | Float
+                    | Double
+                    | Decimal(..)
+            )
         };
-    }
-    if types.iter().any(|t| is_text(t)) {
-        // Strings, alone or mixed with numbers, compare as strings.
-        return TEXT;
-    }
-    if !types.iter().all(|t| is_numeric(t)) {
-        return TEXT;
-    }
-    if types.iter().any(|t| matches!(t, Float | Double)) {
-        Double
-    } else if types.iter().any(|t| matches!(t, Decimal(..))) {
-        Decimal(None, None)
-    } else {
-        // Widest integer among the arguments; booleans count as TINYINT 0/1.
-        let rank = |t: &LogicalType| match t {
-            Boolean | Tinyint | UTinyint => 1,
-            Smallint | USmallint => 2,
-            Integer | UInteger => 3,
-            _ => 4,
-        };
-        let width = types.iter().map(|t| rank(t)).max().unwrap_or(4);
-        if types
-            .iter()
-            .all(|t| matches!(t, UBigint | UInteger | USmallint | UTinyint))
-        {
-            [UTinyint, USmallint, UInteger, UBigint][width - 1].clone()
+        if types.iter().any(|t| is_temporal(t)) {
+            if types.iter().any(|t| matches!(t, Time(_)))
+                || !types
+                    .iter()
+                    .all(|t| is_temporal(t) || is_text(t) || is_numeric(t))
+            {
+                return TEXT;
+            }
+            return if types.iter().filter(|t| is_temporal(t)).all(|t| **t == Date) {
+                Date
+            } else {
+                DateTime
+            };
+        }
+        if types.iter().any(|t| is_text(t)) {
+            // Strings, alone or mixed with numbers, compare as strings.
+            return TEXT;
+        }
+        if !types.iter().all(|t| is_numeric(t)) {
+            return TEXT;
+        }
+        if types.iter().any(|t| matches!(t, Float | Double)) {
+            Double
+        } else if types.iter().any(|t| matches!(t, Decimal(..))) {
+            Decimal(None, None)
         } else {
-            [Tinyint, Smallint, Integer, Bigint][width - 1].clone()
+            // Widest integer among the arguments; booleans count as TINYINT 0/1.
+            let rank = |t: &LogicalType| match t {
+                Boolean | Tinyint | UTinyint => 1,
+                Smallint | USmallint => 2,
+                Integer | UInteger => 3,
+                _ => 4,
+            };
+            let width = types.iter().map(|t| rank(t)).max().unwrap_or(4);
+            if types
+                .iter()
+                .all(|t| matches!(t, UBigint | UInteger | USmallint | UTinyint))
+            {
+                [UTinyint, USmallint, UInteger, UBigint][width - 1].clone()
+            } else {
+                [Tinyint, Smallint, Integer, Bigint][width - 1].clone()
+            }
         }
     }
-}
 
-/// Numeric value of a string the way MySQL converts it in a numeric context: the longest numeric
-/// prefix after leading whitespace, otherwise 0.
-fn lenient_f64(text: &str) -> f64 {
-    let t = text.trim_start();
-    let b = t.as_bytes();
-    let mut i = 0;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
-    }
-    let digits = |mut j: usize| {
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
+    /// Numeric value of a string the way MySQL converts it in a numeric context: the longest numeric
+    /// prefix after leading whitespace, otherwise 0.
+    fn lenient_f64(text: &str) -> f64 {
+        let t = text.trim_start();
+        let b = t.as_bytes();
+        let mut i = 0;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
         }
-        j
-    };
-    let int_end = digits(i);
-    let mut end = int_end;
-    let mut has_digits = int_end > i;
-    if end < b.len() && b[end] == b'.' {
-        let frac_end = digits(end + 1);
-        if frac_end > end + 1 {
-            has_digits = true;
+        let digits = |mut j: usize| {
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            j
+        };
+        let int_end = digits(i);
+        let mut end = int_end;
+        let mut has_digits = int_end > i;
+        if end < b.len() && b[end] == b'.' {
+            let frac_end = digits(end + 1);
+            if frac_end > end + 1 {
+                has_digits = true;
+            }
+            end = frac_end;
         }
-        end = frac_end;
-    }
-    if !has_digits {
-        return 0.0;
-    }
-    if end < b.len() && (b[end] == b'e' || b[end] == b'E') {
-        let mut j = end + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
+        if !has_digits {
+            return 0.0;
         }
-        let exp_end = digits(j);
-        if exp_end > j {
-            end = exp_end;
+        if end < b.len() && (b[end] == b'e' || b[end] == b'E') {
+            let mut j = end + 1;
+            if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+                j += 1;
+            }
+            let exp_end = digits(j);
+            if exp_end > j {
+                end = exp_end;
+            }
         }
+        t[..end].parse().unwrap_or(0.0)
     }
-    t[..end].parse().unwrap_or(0.0)
-}
 
-/// Reads the digits of a MySQL numeric date (`[YY]YYMMDD[hhmmss]`) as `YYYY-MM-DD[ hh:mm:ss]`.
-/// An odd digit count has lost a leading zero (`10101` is `010101`).
-fn compact_date(digits: &str) -> Option<String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+    /// Reads the digits of a MySQL numeric date (`[YY]YYMMDD[hhmmss]`) as `YYYY-MM-DD[ hh:mm:ss]`.
+    /// An odd digit count has lost a leading zero (`10101` is `010101`).
+    fn compact_date(digits: &str) -> Option<String> {
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let digits = if digits.len() % 2 == 1 {
+            format!("0{digits}")
+        } else {
+            digits.to_string()
+        };
+        let (year, rest) = match digits.len() {
+            6 | 12 => (two_digit_year(&digits[..2])?, &digits[2..]),
+            8 | 14 => (digits[..4].to_string(), &digits[4..]),
+            _ => return None,
+        };
+        let mut text = format!("{year}-{}-{}", &rest[..2], &rest[2..4]);
+        if rest.len() == 10 {
+            text.push_str(&format!(
+                " {}:{}:{}",
+                &rest[4..6],
+                &rest[6..8],
+                &rest[8..10]
+            ));
+        }
+        Some(text)
     }
-    let digits = if digits.len() % 2 == 1 {
-        format!("0{digits}")
-    } else {
-        digits.to_string()
-    };
-    let (year, rest) = match digits.len() {
-        6 | 12 => (two_digit_year(&digits[..2])?, &digits[2..]),
-        8 | 14 => (digits[..4].to_string(), &digits[4..]),
-        _ => return None,
-    };
-    let mut text = format!("{year}-{}-{}", &rest[..2], &rest[2..4]);
-    if rest.len() == 10 {
-        text.push_str(&format!(
-            " {}:{}:{}",
-            &rest[4..6],
-            &rest[6..8],
-            &rest[8..10]
-        ));
-    }
-    Some(text)
-}
 
-/// MySQL's two-digit years: 70-99 are 1970-1999, 00-69 are 2000-2069.
-fn two_digit_year(year: &str) -> Option<String> {
-    let year: u32 = year.parse().ok()?;
-    Some(format!(
-        "{}",
-        if year < 70 { 2000 + year } else { 1900 + year }
-    ))
-}
-
-/// Normalises a MySQL date string to `YYYY-MM-DD[ hh:mm:ss]`: two-digit years, any punctuation
-/// as delimiter, `T` between date and time, a fractional second (dropped), or bare digits.
-fn relaxed_date(text: &str) -> Option<String> {
-    let text = text.trim();
-    let whole = text.split('.').next().unwrap_or(text);
-    if let Some(date) = compact_date(whole) {
-        return Some(date);
+    /// MySQL's two-digit years: 70-99 are 1970-1999, 00-69 are 2000-2069.
+    fn two_digit_year(year: &str) -> Option<String> {
+        let year: u32 = year.parse().ok()?;
+        Some(format!(
+            "{}",
+            if year < 70 { 2000 + year } else { 1900 + year }
+        ))
     }
-    let (date, time) = match text.find([' ', 'T']) {
-        Some(i) => (&text[..i], Some(text[i + 1..].trim())),
-        None => (text, None),
-    };
-    let date: Vec<&str> = date
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .collect();
-    let [year, month, day] = date.as_slice() else {
-        return None;
-    };
-    let year = if year.len() <= 2 {
-        two_digit_year(year)?
-    } else {
-        year.to_string()
-    };
-    let mut normalised = format!("{year:0>4}-{month:0>2}-{day:0>2}");
-    if let Some(time) = time {
-        let time = time.split('.').next().unwrap_or(time);
-        let parts: Vec<&str> = time
+
+    /// Normalises a MySQL date string to `YYYY-MM-DD[ hh:mm:ss]`: two-digit years, any punctuation
+    /// as delimiter, `T` between date and time, a fractional second (dropped), or bare digits.
+    fn relaxed_date(text: &str) -> Option<String> {
+        let text = text.trim();
+        let whole = text.split('.').next().unwrap_or(text);
+        if let Some(date) = compact_date(whole) {
+            return Some(date);
+        }
+        let (date, time) = match text.find([' ', 'T']) {
+            Some(i) => (&text[..i], Some(text[i + 1..].trim())),
+            None => (text, None),
+        };
+        let date: Vec<&str> = date
             .split(|c: char| !c.is_ascii_digit())
             .filter(|part| !part.is_empty())
             .collect();
-        if !parts.is_empty() {
-            let part = |i: usize| parts.get(i).copied().unwrap_or("0");
-            normalised.push_str(&format!(" {:0>2}:{:0>2}:{:0>2}", part(0), part(1), part(2)));
-        }
-    }
-    Some(normalised)
-}
-
-/// Converts a GREATEST/LEAST argument for a temporal comparison: temporal values are cast,
-/// strings are read leniently and numbers as `[YY]YYMMDD[hhmmss]`, as MySQL does.
-fn to_temporal(value: DataValue, ty: &LogicalType) -> Result<DataValue, DatabaseError> {
-    let text = match &value {
-        DataValue::Utf8 { value: text, .. } => relaxed_date(text.as_ref()),
-        DataValue::Int8(_)
-        | DataValue::Int16(_)
-        | DataValue::Int32(_)
-        | DataValue::Int64(_)
-        | DataValue::UInt8(_)
-        | DataValue::UInt16(_)
-        | DataValue::UInt32(_)
-        | DataValue::UInt64(_) => compact_date(&value.to_string()),
-        DataValue::Decimal(v) => compact_date(&v.trunc().to_string()),
-        DataValue::Float32(v) => compact_date(&format!("{}", v.0.trunc())),
-        DataValue::Float64(v) => compact_date(&format!("{}", v.0.trunc())),
-        _ => None,
-    };
-    match text {
-        // A DATE comparison reads only the date part of a string or number.
-        Some(mut text) => {
-            if *ty == LogicalType::Date {
-                text.truncate(10);
-            }
-            DataValue::from(text).cast(ty)
-        }
-        None => value.cast(ty),
-    }
-}
-
-/// Shared GREATEST/LEAST evaluation: NULL if any argument is NULL, otherwise every argument is
-/// converted to the common type and the extreme value is returned.
-fn extremum(
-    name: &str,
-    greatest: bool,
-    args: &[ExprRef],
-    arena: &(dyn MetaArena + '_),
-    tuple: Option<&dyn Input>,
-) -> Result<DataValue, DatabaseError> {
-    if args.len() < 2 {
-        return Err(DatabaseError::InvalidValue(format!(
-            "{name} requires at least 2 arguments, got {}",
-            args.len()
-        )));
-    }
-    let arg_types: Vec<LogicalType> = args
-        .iter()
-        .map(|arg| arena.expression(*arg).return_type(arena).into_owned())
-        .collect();
-    let ty = common_type(&arg_types);
-    let mut best: Option<DataValue> = None;
-    let mut saw_null = false;
-    for arg in args {
-        let value = arena.expression(*arg).eval(arena, tuple)?.into_owned();
-        if value.is_null() {
-            saw_null = true;
-            continue;
-        }
-        let value = match value {
-            DataValue::Boolean(b) => DataValue::Int8(b as i8),
-            other => other,
+        let [year, month, day] = date.as_slice() else {
+            return None;
         };
-        let value = if matches!(ty, LogicalType::Date | LogicalType::DateTime) {
-            to_temporal(value, &ty)?
-        } else if ty == LogicalType::Double {
-            match value {
-                DataValue::Utf8 { value, .. } => {
-                    DataValue::Float64(ordered_float::OrderedFloat(lenient_f64(value.as_ref())))
-                }
-                other => other.cast(&ty)?,
-            }
-        } else if ty == TEXT {
-            match value {
-                DataValue::Float32(f) => DataValue::from(f.0.to_string()),
-                DataValue::Float64(f) => DataValue::from(f.0.to_string()),
-                other => other.cast(&ty)?,
-            }
+        let year = if year.len() <= 2 {
+            two_digit_year(year)?
         } else {
-            value.cast(&ty)?
+            year.to_string()
         };
-        best = Some(match best {
-            None => value,
-            Some(current) => {
-                let replace = match value.partial_cmp(&current) {
-                    Some(std::cmp::Ordering::Greater) => greatest,
-                    Some(std::cmp::Ordering::Less) => !greatest,
-                    _ => false,
-                };
-                if replace {
-                    value
-                } else {
-                    current
+        let mut normalised = format!("{year:0>4}-{month:0>2}-{day:0>2}");
+        if let Some(time) = time {
+            let time = time.split('.').next().unwrap_or(time);
+            let parts: Vec<&str> = time
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                let part = |i: usize| parts.get(i).copied().unwrap_or("0");
+                normalised.push_str(&format!(" {:0>2}:{:0>2}:{:0>2}", part(0), part(1), part(2)));
+            }
+        }
+        Some(normalised)
+    }
+
+    /// Converts a GREATEST/LEAST argument for a temporal comparison: temporal values are cast,
+    /// strings are read leniently and numbers as `[YY]YYMMDD[hhmmss]`, as MySQL does.
+    fn to_temporal(value: DataValue, ty: &LogicalType) -> Result<DataValue, DatabaseError> {
+        let text = match &value {
+            DataValue::Utf8 { value: text, .. } => relaxed_date(text.as_ref()),
+            DataValue::Int8(_)
+            | DataValue::Int16(_)
+            | DataValue::Int32(_)
+            | DataValue::Int64(_)
+            | DataValue::UInt8(_)
+            | DataValue::UInt16(_)
+            | DataValue::UInt32(_)
+            | DataValue::UInt64(_) => compact_date(&value.to_string()),
+            DataValue::Decimal(v) => compact_date(&v.trunc().to_string()),
+            DataValue::Float32(v) => compact_date(&format!("{}", v.0.trunc())),
+            DataValue::Float64(v) => compact_date(&format!("{}", v.0.trunc())),
+            _ => None,
+        };
+        match text {
+            // A DATE comparison reads only the date part of a string or number.
+            Some(mut text) => {
+                if *ty == LogicalType::Date {
+                    text.truncate(10);
+                }
+                DataValue::from(text).cast(ty)
+            }
+            None => value.cast(ty),
+        }
+    }
+
+    /// Shared GREATEST/LEAST evaluation: NULL if any argument is NULL, otherwise every argument is
+    /// converted to the common type and the extreme value is returned.
+    fn extremum(
+        name: &str,
+        greatest: bool,
+        args: &[ExprRef],
+        arena: &(dyn MetaArena + '_),
+        tuple: Option<&dyn Input>,
+    ) -> Result<DataValue, DatabaseError> {
+        if args.len() < 2 {
+            return Err(DatabaseError::InvalidValue(format!(
+                "{name} requires at least 2 arguments, got {}",
+                args.len()
+            )));
+        }
+        let arg_types: Vec<LogicalType> = args
+            .iter()
+            .map(|arg| arena.expression(*arg).return_type(arena).into_owned())
+            .collect();
+        let ty = common_type(&arg_types);
+        let mut best: Option<DataValue> = None;
+        let mut saw_null = false;
+        for arg in args {
+            let value = arena.expression(*arg).eval(arena, tuple)?.into_owned();
+            if value.is_null() {
+                saw_null = true;
+                continue;
+            }
+            let value = match value {
+                DataValue::Boolean(b) => DataValue::Int8(b as i8),
+                other => other,
+            };
+            let value = if matches!(ty, LogicalType::Date | LogicalType::DateTime) {
+                to_temporal(value, &ty)?
+            } else if ty == LogicalType::Double {
+                match value {
+                    DataValue::Utf8 { value, .. } => {
+                        DataValue::Float64(ordered_float::OrderedFloat(lenient_f64(value.as_ref())))
+                    }
+                    other => other.cast(&ty)?,
+                }
+            } else if ty == TEXT {
+                match value {
+                    DataValue::Float32(f) => DataValue::from(f.0.to_string()),
+                    DataValue::Float64(f) => DataValue::from(f.0.to_string()),
+                    other => other.cast(&ty)?,
+                }
+            } else {
+                value.cast(&ty)?
+            };
+            best = Some(match best {
+                None => value,
+                Some(current) => {
+                    let replace = match value.partial_cmp(&current) {
+                        Some(std::cmp::Ordering::Greater) => greatest,
+                        Some(std::cmp::Ordering::Less) => !greatest,
+                        _ => false,
+                    };
+                    if replace {
+                        value
+                    } else {
+                        current
+                    }
+                }
+            });
+        }
+        if saw_null {
+            return Ok(DataValue::Null);
+        }
+        Ok(best.unwrap_or(DataValue::Null))
+    }
+
+    macro_rules! extremum_function {
+        ($ty:ident, $name:literal, $greatest:literal, $doc:literal) => {
+            #[doc = $doc]
+            #[derive(Debug)]
+            pub struct $ty {
+                summary: FunctionSummary,
+            }
+
+            impl $ty {
+                pub fn new() -> Arc<Self> {
+                    Arc::new(Self {
+                        summary: FunctionSummary {
+                            name: $name.into(),
+                            arg_types: vec![TEXT, TEXT], // Placeholder; see `accepts_arity`
+                        },
+                    })
                 }
             }
-        });
+
+            impl ScalarFunctionImpl for $ty {
+                fn eval(
+                    &self,
+                    args: &[ExprRef],
+                    arena: &(dyn MetaArena + '_),
+                    tuple: Option<&dyn Input>,
+                ) -> Result<DataValue, DatabaseError> {
+                    extremum($name, $greatest, args, arena, tuple)
+                }
+
+                fn return_type(&self) -> &LogicalType {
+                    &TEXT
+                }
+
+                fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
+                    common_type(arg_types)
+                }
+
+                fn summary(&self) -> &FunctionSummary {
+                    &self.summary
+                }
+
+                fn monotonicity(&self) -> Option<FuncMonotonicity> {
+                    None
+                }
+
+                fn accepts_any_args(&self) -> bool {
+                    true
+                }
+
+                fn accepts_arity(&self, n: usize) -> bool {
+                    n >= 2
+                }
+            }
+        };
     }
-    if saw_null {
-        return Ok(DataValue::Null);
-    }
-    Ok(best.unwrap_or(DataValue::Null))
+
+    extremum_function!(
+        Greatest,
+        "greatest",
+        true,
+        "`GREATEST(val1, val2, ...)`: the largest argument, compared in the common type of all \
+         arguments. NULL if any argument is NULL."
+    );
+    extremum_function!(
+        Least,
+        "least",
+        false,
+        "`LEAST(val1, val2, ...)`: the smallest argument, compared in the common type of all \
+         arguments. NULL if any argument is NULL."
+    );
+
 }
 
-macro_rules! extremum_function {
-    ($ty:ident, $name:literal, $greatest:literal, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug)]
-        pub struct $ty {
-            summary: FunctionSummary,
-        }
-
-        impl $ty {
-            pub fn new() -> Arc<Self> {
-                Arc::new(Self {
-                    summary: FunctionSummary {
-                        name: $name.into(),
-                        arg_types: vec![TEXT, TEXT], // Placeholder; see `accepts_arity`
-                        persistence: PersistencePolicy::Durable,
-                    },
-                })
-            }
-        }
-
-        impl ScalarFunctionImpl for $ty {
-            fn eval(
-                &self,
-                args: &[ExprRef],
-                arena: &(dyn MetaArena + '_),
-                tuple: Option<&dyn Input>,
-            ) -> Result<DataValue, DatabaseError> {
-                extremum($name, $greatest, args, arena, tuple)
-            }
-
-            fn return_type(&self) -> &LogicalType {
-                &TEXT
-            }
-
-            fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
-                common_type(arg_types)
-            }
-
-            fn summary(&self) -> &FunctionSummary {
-                &self.summary
-            }
-
-            fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
-                None
-            }
-
-            fn accepts_any_args(&self) -> bool {
-                true
-            }
-
-            fn accepts_arity(&self, n: usize) -> bool {
-                n >= 2
-            }
-        }
-    };
-}
-
-extremum_function!(
-    Greatest,
-    "greatest",
-    true,
-    "`GREATEST(val1, val2, ...)`: the largest argument, compared in the common type of all \
-     arguments. NULL if any argument is NULL."
-);
-extremum_function!(
-    Least,
-    "least",
-    false,
-    "`LEAST(val1, val2, ...)`: the smallest argument, compared in the common type of all \
-     arguments. NULL if any argument is NULL."
-);
+#[cfg(feature = "hook-functions")]
+pub use greatest_least::{Greatest, Least};
 
 /// `IFNULL(expr1, expr2)`: returns expr1 if not NULL, otherwise expr2.
 #[derive(Debug)]
@@ -1646,7 +1697,6 @@ impl Ifnull {
             summary: FunctionSummary {
                 name: "ifnull".into(),
                 arg_types: vec![TEXT, TEXT],
-                persistence: PersistencePolicy::Durable,
             },
         })
     }
@@ -1676,7 +1726,7 @@ impl ScalarFunctionImpl for Ifnull {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 }
@@ -1690,6 +1740,8 @@ impl ScalarFunctionImpl for Ifnull {
 #[derive(Debug)]
 pub struct Round {
     summary: FunctionSummary,
+    #[cfg(feature = "hook-functions")]
+    variadic: bool,
 }
 
 impl Round {
@@ -1697,14 +1749,34 @@ impl Round {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "round".into(),
-                arg_types: vec![LogicalType::Double], // Placeholder; see `accepts_arity`
-                persistence: PersistencePolicy::Durable,
+                arg_types: vec![LogicalType::Double],
             },
+            #[cfg(feature = "hook-functions")]
+            variadic: false,
         })
     }
 
+    pub fn new_with_decimals() -> Arc<Self> {
+        Arc::new(Self {
+            summary: FunctionSummary {
+                name: "round".into(),
+                arg_types: vec![LogicalType::Double, LogicalType::Integer],
+            },
+            #[cfg(feature = "hook-functions")]
+            variadic: false,
+        })
+    }
+
+    /// Runtime arity 1..=2 (fork hook).
+    #[cfg(feature = "hook-functions")]
     pub fn new_variadic() -> Arc<Self> {
-        Self::new()
+        Arc::new(Self {
+            summary: FunctionSummary {
+                name: "round".into(),
+                arg_types: vec![LogicalType::Double],
+            },
+            variadic: true,
+        })
     }
 }
 
@@ -1844,6 +1916,7 @@ impl ScalarFunctionImpl for Round {
         &LogicalType::Double
     }
 
+    #[cfg(feature = "hook-functions")]
     fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
         use LogicalType::*;
         match arg_types.first() {
@@ -1852,9 +1925,6 @@ impl ScalarFunctionImpl for Round {
                 t @ (Tinyint | UTinyint | Smallint | USmallint | Integer | UInteger | Bigint
                 | UBigint | Float | Double),
             ) => t.clone(),
-            // The result scale depends on the rounding digits, which may be per row
-            // (`ROUND(d, 2)` of a DECIMAL(10,3) is 1.01, not 1.010): leave it unset so the
-            // rounded value keeps the scale ROUND gave it.
             Some(Decimal(precision, _)) => Decimal(*precision, None),
             _ => Double,
         }
@@ -1864,16 +1934,22 @@ impl ScalarFunctionImpl for Round {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
-        true
+        self.variadic
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_arity(&self, n: usize) -> bool {
-        (1..=2).contains(&n)
+        if self.variadic {
+            (1..=2).contains(&n)
+        } else {
+            n == self.summary.arg_types.len()
+        }
     }
 }
 
@@ -1895,8 +1971,7 @@ impl IntegerDivide {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: INTEGER_DIVIDE.into(),
-                arg_types: vec![LogicalType::Bigint, LogicalType::Bigint], // Placeholder
-                persistence: PersistencePolicy::Durable,
+                arg_types: vec![LogicalType::Bigint, LogicalType::Bigint],
             },
         })
     }
@@ -1968,6 +2043,7 @@ impl ScalarFunctionImpl for IntegerDivide {
             }
         };
         let Some(quotient) = quotient else {
+            #[cfg(feature = "hook-diagnostics")]
             kite_sql::diagnostics::division_by_zero()?;
             return Ok(DataValue::Null);
         };
@@ -1987,7 +2063,7 @@ impl ScalarFunctionImpl for IntegerDivide {
         })
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
 
@@ -1995,6 +2071,7 @@ impl ScalarFunctionImpl for IntegerDivide {
         &LogicalType::Bigint
     }
 
+    #[cfg(feature = "hook-functions")]
     fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
         if arg_types.iter().any(LogicalType::is_unsigned_numeric) {
             LogicalType::UBigint
@@ -2007,25 +2084,25 @@ impl ScalarFunctionImpl for IntegerDivide {
         &self.summary
     }
 
+    #[cfg(feature = "hook-functions")]
     fn accepts_any_args(&self) -> bool {
         true
     }
 }
 
 /// `ISNULL(expr)`: MySQL's NULL test function. Returns the integer 1 when `expr` is NULL and 0
-/// otherwise; the result itself is never NULL. Any argument type is accepted.
+/// otherwise; the result itself is never NULL.
 #[derive(Debug)]
 pub struct IsNull {
     summary: FunctionSummary,
 }
 
 impl IsNull {
-    pub fn new() -> Arc<Self> {
+    pub fn new(arg_type: LogicalType) -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "isnull".into(),
-                arg_types: vec![TEXT],
-                persistence: PersistencePolicy::Durable,
+                arg_types: vec![arg_type],
             },
         })
     }
@@ -2056,11 +2133,7 @@ impl ScalarFunctionImpl for IsNull {
         &self.summary
     }
 
-    fn monotonicity(&self) -> Option<Vec<Option<bool>>> {
+    fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
-    }
-
-    fn accepts_any_args(&self) -> bool {
-        true
     }
 }

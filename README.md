@@ -24,21 +24,22 @@ Use the `with_mysql()` extension method to register the MySQL dialect with your 
 
 ```rust
 use kite_sql::db::DataBaseBuilder;
-use kite_sql_mysql::MySqlBuilderExt;
+use kite_sql_mysql::{install_mysql_functions, MySqlBuilderExt};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut database = DataBaseBuilder::path(".")
-        .with_mysql()?
+        .with_mysql()
         .build_in_memory()?;
+    install_mysql_functions(&mut database)?;
 
     // Now you can use MySQL-specific types and syntax
     database.ddl("CREATE TABLE users (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id INT PRIMARY KEY,
         name VARCHAR(100),
         bio MEDIUMTEXT
     )")?;
     
-    database.run("INSERT INTO users (name, bio) VALUES ('Alice', 'Software developer')")?
+    database.run("INSERT INTO users (id, name, bio) VALUES (1, 'Alice', 'Software developer')")?
         .done()?;
     
     let mut result = database.run("SELECT * FROM users WHERE id = 1")?;

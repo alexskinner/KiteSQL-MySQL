@@ -18,12 +18,13 @@
 //!
 //! ```rust
 //! use kite_sql::db::DataBaseBuilder;
-//! use kite_sql_mysql::MySqlBuilderExt;
+//! use kite_sql_mysql::{install_mysql_functions, MySqlBuilderExt};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let mut database = DataBaseBuilder::path(".")
-//!     .with_mysql()?
+//!     .with_mysql()
 //!     .build_in_memory()?;
+//! install_mysql_functions(&mut database)?;
 //!
 //! // Use MySQL-specific types
 //! database.ddl("CREATE TABLE test (id INT PRIMARY KEY, bio MEDIUMTEXT)")?;
@@ -42,13 +43,10 @@ pub mod functions;
 mod truthiness;
 pub use functions::MySqlFunctions;
 
-use kite_sql::diagnostics::{
-    Diagnostic, DiagnosticKind, DiagnosticLevel, DivisionByZero, StatementPolicy,
-};
-use kite_sql::dialect::{ColumnTypeSpec, SqlDialect};
+use kite_sql::dialect::SqlDialect;
 use kite_sql::errors::DatabaseError;
 use kite_sql::expression::BinaryOperator;
-use kite_sql::types::collation::TextCollation;
+use kite_sql::parser::generic::{DataTypeMapper, SqlParser};
 use kite_sql::types::value::DataValue;
 use kite_sql::types::{CharLengthUnits, LogicalType};
 use sqlparser::ast::{
@@ -57,24 +55,27 @@ use sqlparser::ast::{
     FunctionArgExpr, FunctionArguments, ObjectName, ObjectNamePart, OrderByKind, Query, SqlOption,
     Statement, Value, VisitMut, VisitorMut,
 };
-use sqlparser::dialect::{Dialect as SqlParserDialect, MySqlDialect as SqlParserMySqlDialect};
-use std::convert::TryFrom;
+use sqlparser::dialect::MySqlDialect as SqlParserMySqlDialect;
+use sqlparser::parser::Parser;
 use std::fmt::Debug;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 
 pub const DIALECT_MYSQL: &str = "mysql";
 
 /// MySQL's default `div_precision_increment`: the scale digits `/` and AVG add.
+#[allow(dead_code)]
 const DIV_PRECISION_INCREMENT: u8 = 4;
 /// MySQL's largest DECIMAL precision and scale.
+#[allow(dead_code)]
 const DECIMAL_MAX_PRECISION: u8 = 65;
+#[allow(dead_code)]
 const DECIMAL_MAX_SCALE: u8 = 30;
 
 /// `AVG(arg)`'s MySQL type: DECIMAL(p + 4, s + 4) for an exact-value argument of precision
 /// p and scale s, at most DECIMAL(65,30) (an integer has scale 0 and its type's digit count
 /// as precision; a DECIMAL without a declared scale has scale 0, as in MySQL); `None` (DOUBLE)
-/// for anything else.
+/// for anything else. Kept for unit tests / future `hook-numeric-typing`.
+#[allow(dead_code)]
 fn mysql_avg_type(arg: &LogicalType) -> Option<LogicalType> {
     let (precision, scale) = match arg {
         // BOOLEAN is TINYINT(1) in MySQL: AVG(b) is DECIMAL(7,4).
@@ -100,6 +101,7 @@ fn mysql_avg_type(arg: &LogicalType) -> Option<LogicalType> {
 /// a DECIMAL keeps its declared precision and scale, precision `None` when undeclared.
 /// `None` for FLOAT, DOUBLE, strings and the rest, and for a DECIMAL without a declared
 /// scale, whose values carry their own scale.
+#[allow(dead_code)]
 fn exact_digits(ty: &LogicalType) -> Option<(Option<u8>, u8)> {
     Some(match ty {
         LogicalType::Boolean | LogicalType::Tinyint | LogicalType::UTinyint => (Some(3), 0),
@@ -118,7 +120,8 @@ fn exact_digits(ty: &LogicalType) -> Option<(Option<u8>, u8)> {
 /// DECIMAL(65,30). Integer `+ - * %` keep the engine's integer types, and an operand that is
 /// FLOAT, DOUBLE or a string keeps the engine's (DOUBLE) arithmetic. A DECIMAL operand
 /// without a declared scale gives DECIMAL without scale (each value keeps the scale the
-/// operation gives it).
+/// operation gives it). Kept for unit tests / future `hook-numeric-typing`.
+#[allow(dead_code)]
 fn mysql_arithmetic_type(
     op: &BinaryOperator,
     left: &LogicalType,
@@ -171,13 +174,15 @@ fn mysql_arithmetic_type(
 
 /// Largest number of significant digits a DECIMAL value holds here (rust_decimal's 96-bit
 /// mantissa); MySQL's DECIMAL goes to 65.
+#[allow(dead_code)]
 const DECIMAL_VALUE_DIGITS: usize = 28;
 
 /// A MySQL numeric literal: with a decimal point and no exponent it is an exact DECIMAL whose
 /// precision and scale are its digits (`0.1`, `00012.340` is DECIMAL(5,3) 12.340); an integer
 /// beyond BIGINT is BIGINT UNSIGNED up to 18446744073709551615 and DECIMAL above that.
 /// Exponent literals (`1e2`) stay DOUBLE, as do numbers with more digits than a DECIMAL value
-/// holds here. `None` leaves the literal to the engine.
+/// holds here. `None` leaves the literal to the engine. Kept for unit tests / future hooks.
+#[allow(dead_code)]
 fn mysql_number_literal(text: &str) -> Option<Result<(DataValue, LogicalType), DatabaseError>> {
     use std::str::FromStr;
 
@@ -217,6 +222,93 @@ fn mysql_number_literal(text: &str) -> Option<Result<(DataValue, LogicalType), D
     )))
 }
 
+/// Promote BOOLEAN (TINYINT(1)) with a signed integer as MySQL's comparison coercion does:
+/// treat the boolean as SMALLINT, then take the wider signed type.
+fn promote_boolean_with_signed(other: &LogicalType) -> LogicalType {
+    match other {
+        LogicalType::Tinyint | LogicalType::Smallint => LogicalType::Smallint,
+        LogicalType::Integer => LogicalType::Integer,
+        LogicalType::Bigint => LogicalType::Bigint,
+        other => other.clone(),
+    }
+}
+
+/// MySQL's comparison type: boolean vs text, boolean vs numeric, temporal vs numeric.
+fn mysql_comparison_type(left: &LogicalType, right: &LogicalType) -> Option<LogicalType> {
+    if matches!(
+        (left, right),
+        (
+            LogicalType::Boolean,
+            LogicalType::Char(_, _) | LogicalType::Varchar(_, _)
+        ) | (
+            LogicalType::Char(_, _) | LogicalType::Varchar(_, _),
+            LogicalType::Boolean
+        )
+    ) {
+        return Some(LogicalType::Boolean);
+    }
+    if matches!(left, LogicalType::Boolean) && right.is_numeric() {
+        return if right.is_signed_numeric() {
+            Some(promote_boolean_with_signed(right))
+        } else {
+            Some(right.clone())
+        };
+    }
+    if left.is_numeric() && matches!(right, LogicalType::Boolean) {
+        return if left.is_signed_numeric() {
+            Some(promote_boolean_with_signed(left))
+        } else {
+            Some(left.clone())
+        };
+    }
+    let is_temporal = |ty: &LogicalType| {
+        matches!(
+            ty,
+            LogicalType::Date | LogicalType::DateTime | LogicalType::TimeStamp(_, _)
+        )
+    };
+    let numeric = if is_temporal(left) && right.is_numeric() {
+        Some(right)
+    } else if left.is_numeric() && is_temporal(right) {
+        Some(left)
+    } else {
+        None
+    };
+    if let Some(numeric) = numeric {
+        return Some(
+            if numeric.is_signed_numeric() || numeric.is_unsigned_numeric() {
+                LogicalType::Bigint
+            } else {
+                LogicalType::Double
+            },
+        );
+    }
+    None
+}
+
+/// Display name for a MySQL column type when upstream gains column-display hooks.
+#[cfg(feature = "hook-column-display")]
+fn mysql_column_display(data_type: &DataType) -> Option<String> {
+    match data_type {
+        DataType::Bit(Some(1)) => Some("bit(1)".to_string()),
+        DataType::Bit(Some(size)) => Some(format!("bit({size})")),
+        DataType::TinyText => Some("tinytext".to_string()),
+        DataType::MediumText => Some("mediumtext".to_string()),
+        DataType::LongText => Some("longtext".to_string()),
+        DataType::Custom(name, _) if name.0.len() == 1 => {
+            match &name.0[0] {
+                ObjectNamePart::Identifier(ident)
+                    if ident.value.eq_ignore_ascii_case("serial") =>
+                {
+                    Some("serial".to_string())
+                }
+                _ => Some(data_type.to_string().to_lowercase()),
+            }
+        }
+        _ => Some(data_type.to_string().to_lowercase()),
+    }
+}
+
 /// MySQL dialect implementation for KiteSQL.
 #[derive(Debug)]
 pub struct MySqlDialect {
@@ -229,27 +321,16 @@ impl MySqlDialect {
             parser: SqlParserMySqlDialect {},
         }
     }
-}
 
-impl Default for MySqlDialect {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SqlDialect for MySqlDialect {
-    fn name(&self) -> &str {
-        DIALECT_MYSQL
-    }
-
-    fn parser_dialect(&self) -> &dyn SqlParserDialect {
-        &self.parser
-    }
-
-    fn rewrite(&self, stmt: &mut Statement) -> Result<(), DatabaseError> {
+    /// Rewrites one sqlparser statement in place (DIV association, LIKE, BINARY, etc.).
+    fn rewrite_statement(&self, stmt: &mut Statement) -> Result<(), DatabaseError> {
+        #[cfg(feature = "hook-identity")]
         if let Statement::CreateTable(create) = stmt {
             auto_increment::rewrite_create_table(create)?;
         }
+        #[cfg(not(feature = "hook-identity"))]
+        strip_auto_increment(stmt);
+
         let _ = visit_expressions_mut(stmt, |expr| {
             associate_integer_divide(expr);
             ControlFlow::<()>::Continue(())
@@ -289,7 +370,6 @@ impl SqlDialect for MySqlDialect {
             return Err(e);
         }
         let _ = stmt.visit(&mut OrderByCollation);
-        // The engine has no COLLATE expression: what it decides is applied above.
         let _ = visit_expressions_mut(stmt, |expr| {
             if let Expr::Collate { expr: inner, .. } = expr {
                 *expr = std::mem::replace(inner.as_mut(), Expr::value(Value::Null));
@@ -297,133 +377,35 @@ impl SqlDialect for MySqlDialect {
             ControlFlow::<()>::Continue(())
         });
         truthiness::rewrite(stmt);
+        strip_column_collations(stmt);
+        // sqlparser's Display does not escape backslashes; double them so a MySQL
+        // reparse restores the original string values (needed for LIKE ESCAPE '\\').
+        prepare_strings_for_mysql_display(stmt);
         Ok(())
     }
+}
 
-    /// Text compares as MySQL 8's default collation, `utf8mb4_0900_ai_ci`, does.
-    fn text_collation(&self) -> Option<TextCollation> {
-        Some(collation::utf8mb4_0900_ai_ci())
+impl Default for MySqlDialect {
+    fn default() -> Self {
+        Self::new()
     }
+}
 
-    /// `_bin` and `_cs` collations, and `binary`, compare byte-wise.
-    fn is_binary_collation(&self, name: &str) -> bool {
-        collation::is_binary_collation(name)
-    }
-
-    /// MySQL's default sql_mode (STRICT_TRANS_TABLES, ERROR_FOR_DIVISION_BY_ZERO): queries
-    /// and SET evaluate division by zero to NULL and convert a malformed numeric string by
-    /// its leading numeric part, each with a warning; data-changing statements keep both as
-    /// errors, as strict mode does.
-    fn statement_policy(&self, stmt: &Statement) -> StatementPolicy {
-        match stmt {
-            Statement::Query(_) | Statement::Set(_) => StatementPolicy {
-                division_by_zero: DivisionByZero::NullWithWarning,
-                lenient_numeric_strings: true,
-            },
-            _ => StatementPolicy::default(),
-        }
-    }
-
-    /// Without `NO_AUTO_VALUE_ON_ZERO` in sql_mode, MySQL generates the next
-    /// `AUTO_INCREMENT` value for an explicit 0 as for NULL.
-    fn identity_zero_generates(&self) -> bool {
-        true
-    }
-
-    /// MySQL reads `0.1` as an exact DECIMAL (so `0.1 + 0.2 = 0.3`), keeps `1e2` a DOUBLE and
-    /// types integers beyond BIGINT as BIGINT UNSIGNED, then DECIMAL.
-    fn number_literal(
-        &self,
-        text: &str,
-    ) -> Option<Result<(DataValue, LogicalType), DatabaseError>> {
-        mysql_number_literal(text)
-    }
-
-    /// MySQL's exact-value arithmetic: `7 / 2` is DECIMAL 3.5000, `1.10 * 2.5` is 2.750.
-    fn arithmetic_return_type(
-        &self,
-        op: &BinaryOperator,
-        left: &LogicalType,
-        right: &LogicalType,
-    ) -> Option<LogicalType> {
-        mysql_arithmetic_type(op, left, right)
-    }
-
-    /// MySQL types AVG of an exact-value argument (integer or DECIMAL) as DECIMAL with
-    /// `div_precision_increment` (4) more digits of scale and precision than the argument;
-    /// FLOAT, DOUBLE and string arguments keep the engine's DOUBLE.
-    fn avg_return_type(&self, arg: &LogicalType) -> Option<LogicalType> {
-        mysql_avg_type(arg)
-    }
-
-    /// MySQL treats NULL as lower than every value: first for ASC, last for DESC.
-    fn nulls_first(&self, asc: bool) -> bool {
-        asc
-    }
-
-    /// MySQL's level, code and text for each core diagnostic.
-    fn map_diagnostic(&self, mut diagnostic: Diagnostic) -> Option<Diagnostic> {
-        let (level, code, message) = match &diagnostic.kind {
-            DiagnosticKind::DivisionByZero => {
-                (DiagnosticLevel::Warning, 1365, "Division by 0".to_string())
-            }
-            DiagnosticKind::TruncatedNumber { value, target } => (
-                DiagnosticLevel::Warning,
-                1292,
-                format!("Truncated incorrect {target} value: '{value}'"),
-            ),
-            DiagnosticKind::DataTruncated { column, row } => (
-                DiagnosticLevel::Note,
-                1265,
-                format!("Data truncated for column '{column}' at row {row}"),
-            ),
-            _ => return Some(diagnostic),
-        };
-        diagnostic.level = level;
-        diagnostic.code = code;
-        diagnostic.message = message;
-        Some(diagnostic)
-    }
-
-    /// `CAST(x AS BINARY)` and the `BINARY x` operator: the bytes of `x` (a `BINARY` column
-    /// without a length becomes variable-length bytes).
+impl DataTypeMapper for MySqlDialect {
     fn map_data_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
         match data_type {
             DataType::Binary(None) => Some(Ok(LogicalType::Varbinary(None))),
+            DataType::Bit(Some(1)) => Some(Ok(LogicalType::Boolean)),
+            DataType::Bit(Some(_)) => Some(Ok(LogicalType::UBigint)),
+            DataType::TinyText | DataType::MediumText | DataType::LongText => Some(Ok(
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            )),
             _ => None,
         }
     }
 
-    fn map_column_type(
-        &self,
-        data_type: &DataType,
-    ) -> Option<Result<ColumnTypeSpec, DatabaseError>> {
+    fn map_column_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
         match data_type {
-            DataType::Bit(Some(size)) => {
-                if *size == 1 {
-                    Some(Ok(
-                        ColumnTypeSpec::new(LogicalType::Boolean).with_display("bit(1)")
-                    ))
-                } else {
-                    Some(Ok(ColumnTypeSpec::new(LogicalType::UBigint)
-                        .with_display(format!("bit({})", size))))
-                }
-            }
-            DataType::TinyText => Some(Ok(ColumnTypeSpec::new(LogicalType::Varchar(
-                None,
-                CharLengthUnits::Characters,
-            ))
-            .with_display("tinytext"))),
-            DataType::MediumText => Some(Ok(ColumnTypeSpec::new(LogicalType::Varchar(
-                None,
-                CharLengthUnits::Characters,
-            ))
-            .with_display("mediumtext"))),
-            DataType::LongText => Some(Ok(ColumnTypeSpec::new(LogicalType::Varchar(
-                None,
-                CharLengthUnits::Characters,
-            ))
-            .with_display("longtext"))),
             DataType::Custom(name, _modifiers) if name.0.len() == 1 => {
                 let type_name = match &name.0[0] {
                     ObjectNamePart::Identifier(ident) => &ident.value,
@@ -434,36 +416,124 @@ impl SqlDialect for MySqlDialect {
                         ))))
                     }
                 };
-                let type_name_lower = type_name.to_lowercase();
-
-                if type_name_lower.as_str() == "serial" {
-                    // `rewrite` adds SERIAL's NOT NULL UNIQUE AUTO_INCREMENT
-                    Some(Ok(
-                        ColumnTypeSpec::new(LogicalType::UBigint).with_display("serial")
-                    ))
+                if type_name.eq_ignore_ascii_case("serial") {
+                    Some(Ok(LogicalType::UBigint))
                 } else {
                     None
                 }
             }
-            _ => {
-                if let Some(result) = self.map_data_type(data_type) {
-                    let display_name = data_type.to_string().to_lowercase();
-                    Some(
-                        result
-                            .map(|logical| ColumnTypeSpec::new(logical).with_display(display_name)),
-                    )
-                } else {
-                    match LogicalType::try_from(data_type.clone()) {
-                        Ok(logical) => {
-                            let display_name = data_type.to_string().to_lowercase();
-                            Some(Ok(ColumnTypeSpec::new(logical).with_display(display_name)))
-                        }
-                        Err(_) => None,
-                    }
-                }
-            }
+            _ => self.map_data_type(data_type),
         }
     }
+}
+
+impl SqlDialect for MySqlDialect {
+    fn name(&self) -> &str {
+        DIALECT_MYSQL
+    }
+
+    /// Parses MySQL SQL: rewrite the sqlparser AST, then lower through [`SqlParser`]
+    /// (Display + reparse; kite_sql's Lower is private).
+    fn parse(&self, sql: &str) -> Result<Vec<kite_sql::ast::Statement>, DatabaseError> {
+        let mut statements = Parser::new(&self.parser)
+            .try_with_sql(sql)?
+            .parse_statements()?;
+        for stmt in &mut statements {
+            self.rewrite_statement(stmt)?;
+        }
+        let rewritten_sql = statements
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(";\n");
+        SqlParser::new(&self.parser)
+            .with_type_mapper(self)
+            .with_set_autocommit()
+            .parse(&rewritten_sql)
+    }
+
+    fn comparison_type(&self, left: &LogicalType, right: &LogicalType) -> Option<LogicalType> {
+        mysql_comparison_type(left, right)
+    }
+
+    fn boolean_text(&self, value: bool) -> Option<&'static str> {
+        Some(if value { "1" } else { "0" })
+    }
+
+    fn begin_commits_active_transaction(&self) -> bool {
+        true
+    }
+}
+
+/// Removes `AUTO_INCREMENT` column and table options so CREATE TABLE lowers without identity.
+#[cfg(not(feature = "hook-identity"))]
+fn strip_auto_increment(stmt: &mut Statement) {
+    let Statement::CreateTable(create) = stmt else {
+        return;
+    };
+    for column in &mut create.columns {
+        column.options.retain(|option| {
+            !matches!(
+                &option.option,
+                ColumnOption::DialectSpecific(tokens)
+                    if tokens.len() == 1 && tokens[0].to_string().eq_ignore_ascii_case("AUTO_INCREMENT")
+            )
+        });
+    }
+    match &mut create.table_options {
+        CreateTableOptions::Plain(options) | CreateTableOptions::With(options) => {
+            options.retain(|option| {
+                !matches!(
+                    option,
+                    SqlOption::KeyValue { key, .. } if key.value.eq_ignore_ascii_case("AUTO_INCREMENT")
+                )
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Column `COLLATE` is not accepted by kite_sql's Lower; strip after rewrite decisions.
+fn strip_column_collations(stmt: &mut Statement) {
+    let Statement::CreateTable(create) = stmt else {
+        return;
+    };
+    for column in &mut create.columns {
+        column
+            .options
+            .retain(|option| !matches!(option.option, ColumnOption::Collation(_)));
+    }
+}
+
+fn double_backslashes(value: &mut Value) {
+    match value {
+        Value::SingleQuotedString(s)
+        | Value::DoubleQuotedString(s)
+        | Value::TripleSingleQuotedString(s)
+        | Value::TripleDoubleQuotedString(s) => {
+            *s = s.replace('\\', "\\\\");
+        }
+        _ => {}
+    }
+}
+
+/// Doubles backslashes in string literals so Display + MySQL reparse round-trips.
+fn prepare_strings_for_mysql_display(stmt: &mut Statement) {
+    let _ = visit_expressions_mut(stmt, |expr| {
+        match expr {
+            Expr::Value(v) => double_backslashes(&mut v.value),
+            Expr::Like {
+                escape_char: Some(escape),
+                ..
+            }
+            | Expr::ILike {
+                escape_char: Some(escape),
+                ..
+            } => double_backslashes(escape),
+            _ => {}
+        }
+        ControlFlow::<()>::Continue(())
+    });
 }
 
 /// MySQL's largest FLOAT(p) precision, DECIMAL precision and DECIMAL scale.
@@ -471,11 +541,6 @@ const MAX_FLOAT_PRECISION: u64 = 53;
 const MAX_DECIMAL_PRECISION: u64 = 65;
 const MAX_DECIMAL_SCALE: u64 = 30;
 
-/// MySQL `LIKE`: backslash is the default escape character (`'100\\_'` matches `100_`), and the
-/// default collation (utf8mb4_0900_ai_ci) compares case-insensitively, so a plain `LIKE` becomes
-/// the generic engine's `ILIKE`. Operands marked binary or case-sensitive (`BINARY x`,
-/// `CAST(x AS BINARY)`, `COLLATE …_bin` / `…_cs` / `binary`) keep a case-sensitive `LIKE`.
-/// Accent folding (`'a' LIKE 'À'`) and per-column collations are not modelled.
 /// The SQL parser reads everything after `DIV` as its right operand (`7 DIV 2 + 1` as
 /// `7 DIV (2 + 1)`); MySQL gives DIV the precedence of `*` and `/`, left-associative. Moves
 /// the `DIV` down the right operand's left spine past every operator that binds no tighter
@@ -634,6 +699,9 @@ fn rewrite_integer_arithmetic(expr: &mut Expr) {
     }
 }
 
+/// MySQL `LIKE`: backslash is the default escape; case-insensitive LIKE becomes
+/// `LOWER(x) LIKE LOWER(y)` (upstream has no `ILIKE`). Binary / `_bin` / `_cs` keep
+/// case-sensitive `LIKE`.
 fn rewrite_like(expr: &mut Expr) -> Result<(), DatabaseError> {
     let Expr::Like {
         negated,
@@ -645,7 +713,6 @@ fn rewrite_like(expr: &mut Expr) -> Result<(), DatabaseError> {
     else {
         return Ok(());
     };
-    // two different explicit collations: MySQL error 1267
     if let (Expr::Collate { collation: l, .. }, Expr::Collate { collation: r, .. }) =
         (lhs.as_ref(), pattern.as_ref())
     {
@@ -657,17 +724,16 @@ fn rewrite_like(expr: &mut Expr) -> Result<(), DatabaseError> {
         }
     }
     if escape_char.is_none() {
+        // One backslash; prepare_strings_for_mysql_display doubles it for Display.
         *escape_char = Some(Value::SingleQuotedString("\\".to_string()));
     }
     let case_sensitive = is_case_sensitive(lhs) || is_case_sensitive(pattern);
-    // the engine has no COLLATE; its only effect on LIKE is the case sensitivity decided here
     for operand in [&mut *lhs, &mut *pattern] {
         if let Expr::Collate { expr: inner, .. } = operand.as_mut() {
             *operand = inner.clone();
         }
     }
     if case_sensitive {
-        // A case-sensitive text LIKE: the engine has no LIKE over bytes.
         for operand in [&mut *lhs, &mut *pattern] {
             if let Expr::Cast {
                 data_type,
@@ -682,11 +748,13 @@ fn rewrite_like(expr: &mut Expr) -> Result<(), DatabaseError> {
         }
         return Ok(());
     }
-    *expr = Expr::ILike {
+    let left = std::mem::replace(lhs.as_mut(), Expr::value(Value::Null));
+    let right = std::mem::replace(pattern.as_mut(), Expr::value(Value::Null));
+    *expr = Expr::Like {
         negated: *negated,
         any: *any,
-        expr: lhs.clone(),
-        pattern: pattern.clone(),
+        expr: Box::new(lower(left)),
+        pattern: Box::new(lower(right)),
         escape_char: escape_char.clone(),
     };
     Ok(())
@@ -773,6 +841,15 @@ fn compare_operands(operands: &mut [&mut Expr]) {
 }
 
 fn lower(expr: Expr) -> Expr {
+    // Cast to unbounded VARCHAR so LOWER matches the built-in's exact arg type
+    // (Varchar(None)); a VARCHAR(n) column would otherwise miss the function.
+    let expr = Expr::Cast {
+        kind: CastKind::Cast,
+        expr: Box::new(expr),
+        data_type: DataType::Varchar(None),
+        array: false,
+        format: None,
+    };
     Expr::Function(sqlparser::ast::Function {
         name: ObjectName::from(vec![sqlparser::ast::Ident::new("LOWER")]),
         uses_odbc_syntax: false,
@@ -925,7 +1002,7 @@ fn expand_string_comparisons(expr: &mut Expr) -> Result<(), DatabaseError> {
             )))
         }
     };
-    let mut expanded = sqlparser::parser::Parser::new(&SqlParserMySqlDialect {})
+    let mut expanded = Parser::new(&SqlParserMySqlDialect {})
         .try_with_sql(&sql)
         .and_then(|mut parser| parser.parse_expr())
         .map_err(|e| DatabaseError::InvalidValue(e.to_string()))?;
@@ -1015,8 +1092,7 @@ fn apply_table_collation(stmt: &mut Statement) {
 fn is_case_sensitive(expr: &Expr) -> bool {
     match expr {
         Expr::Collate { collation, .. } => {
-            let name = collation.to_string().to_ascii_lowercase();
-            name.ends_with("_bin") || name.ends_with("_cs") || name == "binary"
+            collation::is_binary_collation(&collation.to_string())
         }
         Expr::Cast { data_type, .. } => matches!(
             data_type,
@@ -1081,7 +1157,7 @@ fn check_cast_type(data_type: &DataType, expr: &Expr) -> Result<(), DatabaseErro
 
 /// Extension trait for `DataBaseBuilder` to add MySQL support.
 pub trait MySqlBuilderExt {
-    /// Registers the MySQL dialect and sets it as the default.
+    /// Sets the MySQL dialect on this builder.
     ///
     /// # Example
     ///
@@ -1091,24 +1167,30 @@ pub trait MySqlBuilderExt {
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut database = DataBaseBuilder::path(".")
-    ///     .with_mysql()?
+    ///     .with_mysql()
     ///     .build_in_memory()?;
     ///
     /// database.ddl("CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR(50))")?;
     /// # Ok(())
     /// # }
     /// ```
-    fn with_mysql(self) -> Result<Self, DatabaseError>
-    where
-        Self: Sized;
+    fn with_mysql(self) -> kite_sql::db::DataBaseBuilder<MySqlDialect>;
 }
 
-impl MySqlBuilderExt for kite_sql::db::DataBaseBuilder {
-    fn with_mysql(self) -> Result<Self, DatabaseError> {
-        let mysql_dialect = Arc::new(MySqlDialect::new());
-        self.register_dialect(mysql_dialect)
-            .default_dialect(DIALECT_MYSQL)
+impl<D: SqlDialect> MySqlBuilderExt for kite_sql::db::DataBaseBuilder<D> {
+    fn with_mysql(self) -> kite_sql::db::DataBaseBuilder<MySqlDialect> {
+        self.dialect(MySqlDialect::new())
     }
+}
+
+/// Loads MySQL scalar functions into `db` via [`CatalogKind::ScalarFunction`].
+pub fn install_mysql_functions<S: kite_sql::storage::Storage, D: SqlDialect>(
+    db: &mut kite_sql::db::Database<S, D>,
+) -> Result<(), DatabaseError> {
+    for function in MySqlFunctions::scalar_functions() {
+        db.load(kite_sql::db::CatalogKind::ScalarFunction(function))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1205,5 +1287,43 @@ mod tests {
         assert_eq!(literal("1e2"), None);
         assert_eq!(literal("1.5E-3"), None);
         assert_eq!(literal("1.00000000000000000000000000001"), None);
+    }
+
+    #[test]
+    fn comparison_type_follows_mysql() {
+        let ty = mysql_comparison_type;
+        assert_eq!(
+            ty(&LogicalType::Boolean, &LogicalType::Varchar(None, CharLengthUnits::Characters)),
+            Some(LogicalType::Boolean)
+        );
+        assert_eq!(
+            ty(&LogicalType::Char(1, CharLengthUnits::Characters), &LogicalType::Boolean),
+            Some(LogicalType::Boolean)
+        );
+        assert_eq!(
+            ty(&LogicalType::Boolean, &LogicalType::Tinyint),
+            Some(LogicalType::Smallint)
+        );
+        assert_eq!(
+            ty(&LogicalType::Integer, &LogicalType::Boolean),
+            Some(LogicalType::Integer)
+        );
+        assert_eq!(
+            ty(&LogicalType::Boolean, &LogicalType::UInteger),
+            Some(LogicalType::UInteger)
+        );
+        assert_eq!(
+            ty(&LogicalType::Boolean, &LogicalType::Double),
+            Some(LogicalType::Double)
+        );
+        assert_eq!(
+            ty(&LogicalType::Date, &LogicalType::Integer),
+            Some(LogicalType::Bigint)
+        );
+        assert_eq!(
+            ty(&LogicalType::Double, &LogicalType::DateTime),
+            Some(LogicalType::Double)
+        );
+        assert_eq!(ty(&LogicalType::Integer, &LogicalType::Integer), None);
     }
 }

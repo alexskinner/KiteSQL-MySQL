@@ -54,7 +54,6 @@ impl MySqlFunctions {
         let mut functions: Vec<Arc<dyn ScalarFunctionImpl>> = vec![
             Replace::new(),
             Length::new(TEXT),
-            Hex::new(TEXT),
             SubstringIndex::new(),
             Locate::new(2),
             Locate::new(3),
@@ -74,14 +73,36 @@ impl MySqlFunctions {
             IntegerDivide::new(),
         ];
 
+        // Upstream looks up functions by exact (name, arg_types); register HEX/ROUND
+        // overloads for the numeric types MySQL accepts.
+        for arg_type in ISNULL_ARG_TYPES {
+            functions.push(Hex::new(arg_type.clone()));
+            functions.push(IsNull::new(arg_type.clone()));
+        }
+        for arg_type in [
+            LogicalType::Tinyint,
+            LogicalType::Smallint,
+            LogicalType::Integer,
+            LogicalType::Bigint,
+            LogicalType::UTinyint,
+            LogicalType::USmallint,
+            LogicalType::UInteger,
+            LogicalType::UBigint,
+            LogicalType::Float,
+            LogicalType::Decimal(None, None),
+        ] {
+            functions.push(Round::new_for(arg_type.clone()));
+            functions.push(Round::new_with_decimals_for(
+                arg_type,
+                LogicalType::Integer,
+            ));
+        }
+
         for arity in 1..=8 {
             functions.push(Concat::new(arity));
         }
         for arity in 2..=8 {
             functions.push(ConcatWs::new(arity));
-        }
-        for arg_type in ISNULL_ARG_TYPES {
-            functions.push(IsNull::new(arg_type.clone()));
         }
 
         #[cfg(feature = "hook-functions")]
@@ -1746,10 +1767,14 @@ pub struct Round {
 
 impl Round {
     pub fn new() -> Arc<Self> {
+        Self::new_for(LogicalType::Double)
+    }
+
+    pub fn new_for(arg_type: LogicalType) -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "round".into(),
-                arg_types: vec![LogicalType::Double],
+                arg_types: vec![arg_type],
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1757,10 +1782,14 @@ impl Round {
     }
 
     pub fn new_with_decimals() -> Arc<Self> {
+        Self::new_with_decimals_for(LogicalType::Double, LogicalType::Integer)
+    }
+
+    pub fn new_with_decimals_for(arg_type: LogicalType, decimals: LogicalType) -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "round".into(),
-                arg_types: vec![LogicalType::Double, LogicalType::Integer],
+                arg_types: vec![arg_type, decimals],
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1913,7 +1942,10 @@ impl ScalarFunctionImpl for Round {
     }
 
     fn return_type(&self) -> &LogicalType {
-        &LogicalType::Double
+        self.summary
+            .arg_types
+            .first()
+            .unwrap_or(&LogicalType::Double)
     }
 
     #[cfg(feature = "hook-functions")]

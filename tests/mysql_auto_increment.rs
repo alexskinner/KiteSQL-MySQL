@@ -16,9 +16,9 @@
 //! connection (thread).
 
 use kite_sql::db::{CatalogKind, DataBaseBuilder};
+use kite_sql::dialect::SqlDialect;
 use kite_sql::errors::DatabaseError;
 use kite_sql::storage::Storage;
-use kite_sql::dialect::SqlDialect;
 use kite_sql_mysql::MySqlBuilderExt;
 use tempfile::TempDir;
 

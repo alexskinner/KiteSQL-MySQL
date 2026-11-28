@@ -30,7 +30,10 @@ fn database(dir: &TempDir) -> Result<Database<LmdbStorage, MySqlDialect>, Databa
     Ok(db)
 }
 
-fn rows(db: &Database<LmdbStorage, MySqlDialect>, sql: &str) -> Result<Vec<Vec<DataValue>>, DatabaseError> {
+fn rows(
+    db: &Database<LmdbStorage, MySqlDialect>,
+    sql: &str,
+) -> Result<Vec<Vec<DataValue>>, DatabaseError> {
     let mut iter = db.run(sql)?;
     let mut out = Vec::new();
     while let Some(row) = iter.next_tuple(|_, row| row.take_values())? {

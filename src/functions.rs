@@ -92,10 +92,7 @@ impl MySqlFunctions {
             LogicalType::Decimal(None, None),
         ] {
             functions.push(Round::new_for(arg_type.clone()));
-            functions.push(Round::new_with_decimals_for(
-                arg_type,
-                LogicalType::Integer,
-            ));
+            functions.push(Round::new_with_decimals_for(arg_type, LogicalType::Integer));
         }
 
         for arity in 1..=8 {
@@ -242,7 +239,6 @@ impl Length {
             },
         })
     }
-
 }
 
 impl ScalarFunctionImpl for Length {
@@ -732,9 +728,9 @@ impl ScalarFunctionImpl for FindInSet {
         if list.is_empty() {
             return Ok(DataValue::Int32(0));
         }
-        let position = list.split(',').position(|item| {
-            crate::collation::key(item) == crate::collation::key(&needle)
-        });
+        let position = list
+            .split(',')
+            .position(|item| crate::collation::key(item) == crate::collation::key(&needle));
         Ok(DataValue::Int32(position.map_or(0, |i| i as i32 + 1)))
     }
 
@@ -1215,7 +1211,6 @@ impl Hex {
             },
         })
     }
-
 }
 
 impl ScalarFunctionImpl for Hex {
@@ -1700,7 +1695,6 @@ mod greatest_least {
         "`LEAST(val1, val2, ...)`: the smallest argument, compared in the common type of all \
          arguments. NULL if any argument is NULL."
     );
-
 }
 
 #[cfg(feature = "hook-functions")]

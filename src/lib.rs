@@ -295,16 +295,12 @@ fn mysql_column_display(data_type: &DataType) -> Option<String> {
         DataType::TinyText => Some("tinytext".to_string()),
         DataType::MediumText => Some("mediumtext".to_string()),
         DataType::LongText => Some("longtext".to_string()),
-        DataType::Custom(name, _) if name.0.len() == 1 => {
-            match &name.0[0] {
-                ObjectNamePart::Identifier(ident)
-                    if ident.value.eq_ignore_ascii_case("serial") =>
-                {
-                    Some("serial".to_string())
-                }
-                _ => Some(data_type.to_string().to_lowercase()),
+        DataType::Custom(name, _) if name.0.len() == 1 => match &name.0[0] {
+            ObjectNamePart::Identifier(ident) if ident.value.eq_ignore_ascii_case("serial") => {
+                Some("serial".to_string())
             }
-        }
+            _ => Some(data_type.to_string().to_lowercase()),
+        },
         _ => Some(data_type.to_string().to_lowercase()),
     }
 }
@@ -397,9 +393,9 @@ impl DataTypeMapper for MySqlDialect {
             DataType::Binary(None) => Some(Ok(LogicalType::Varbinary(None))),
             DataType::Bit(Some(1)) => Some(Ok(LogicalType::Boolean)),
             DataType::Bit(Some(_)) => Some(Ok(LogicalType::UBigint)),
-            DataType::TinyText | DataType::MediumText | DataType::LongText => Some(Ok(
-                LogicalType::Varchar(None, CharLengthUnits::Characters),
-            )),
+            DataType::TinyText | DataType::MediumText | DataType::LongText => {
+                Some(Ok(LogicalType::Varchar(None, CharLengthUnits::Characters)))
+            }
             _ => None,
         }
     }
@@ -1091,9 +1087,7 @@ fn apply_table_collation(stmt: &mut Statement) {
 
 fn is_case_sensitive(expr: &Expr) -> bool {
     match expr {
-        Expr::Collate { collation, .. } => {
-            collation::is_binary_collation(&collation.to_string())
-        }
+        Expr::Collate { collation, .. } => collation::is_binary_collation(&collation.to_string()),
         Expr::Cast { data_type, .. } => matches!(
             data_type,
             DataType::Binary(_) | DataType::Varbinary(_) | DataType::Blob(_)
@@ -1293,11 +1287,17 @@ mod tests {
     fn comparison_type_follows_mysql() {
         let ty = mysql_comparison_type;
         assert_eq!(
-            ty(&LogicalType::Boolean, &LogicalType::Varchar(None, CharLengthUnits::Characters)),
+            ty(
+                &LogicalType::Boolean,
+                &LogicalType::Varchar(None, CharLengthUnits::Characters)
+            ),
             Some(LogicalType::Boolean)
         );
         assert_eq!(
-            ty(&LogicalType::Char(1, CharLengthUnits::Characters), &LogicalType::Boolean),
+            ty(
+                &LogicalType::Char(1, CharLengthUnits::Characters),
+                &LogicalType::Boolean
+            ),
             Some(LogicalType::Boolean)
         );
         assert_eq!(

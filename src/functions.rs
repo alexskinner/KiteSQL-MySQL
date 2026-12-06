@@ -73,8 +73,10 @@ impl MySqlFunctions {
             IntegerDivide::new(),
         ];
 
-        // Upstream looks up functions by exact (name, arg_types); register HEX/ROUND
-        // overloads for the numeric types MySQL accepts.
+        // Upstream resolves arguments by implicit cast (KipData/KiteSQL#418), preferring the
+        // closest overload. HEX, ISNULL and ROUND keep one overload per type on purpose: their
+        // behaviour or result type follows the argument type (for example integers must not go
+        // through DOUBLE).
         for arg_type in ISNULL_ARG_TYPES {
             functions.push(Hex::new(arg_type.clone()));
             functions.push(IsNull::new(arg_type.clone()));

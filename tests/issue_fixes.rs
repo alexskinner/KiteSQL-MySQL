@@ -109,7 +109,7 @@ fn hex_boolean() -> Result<(), DatabaseError> {
 
 // Issue 4: Truly variadic (11+ arguments work)
 #[test]
-#[ignore = "needs hook-functions variadic concat"]
+#[ignore = "needs hook-functions: variadic CONCAT (#418 resolves fixed arity only)"]
 fn concat_variadic() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -157,7 +157,6 @@ fn locate_pos_less_than_1() -> Result<(), DatabaseError> {
 
 // Issue: NULL handling in ROUND
 #[test]
-#[ignore = "upstream binder rejects NULL literal arg types"]
 fn round_null_handling() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;

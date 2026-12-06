@@ -58,8 +58,8 @@ Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`522eb00
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
-| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, fixed-arity scalar functions via `Database::load` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410) |
-| `hook-functions` | Variadic / `accepts_any_args` functions (`GREATEST`/`LEAST`, open-ended `CONCAT`, …) and richer binder lookup | Implicit-cast function lookup + `ScalarFunctionImpl::{accepts_arity,accepts_any_args,return_type_for}` ([#412](https://github.com/KipData/KiteSQL/issues/412)); FunctionRegistry/packs |
+| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, fixed-arity scalar functions via `Database::load`, resolved by implicit cast | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#418](https://github.com/KipData/KiteSQL/pull/418) |
+| `hook-functions` | Variadic / `accepts_any_args` functions (`GREATEST`/`LEAST`, open-ended `CONCAT`, …) and `return_type_for` | `ScalarFunctionImpl::{accepts_arity,accepts_any_args,return_type_for}`; implicit-cast lookup itself landed in [#418](https://github.com/KipData/KiteSQL/pull/418) ([#412](https://github.com/KipData/KiteSQL/issues/412)) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-nulls-first` | NULLs first ascending / last descending | Dialect `nulls_first` hook |
 | `hook-numeric-typing` | Exact DECIMAL literals, `/` and `AVG` scale rules, arithmetic result types | Dialect `number_literal` / `arithmetic_return_type` / `avg_return_type` hooks |
@@ -119,7 +119,7 @@ Text comparison follows MySQL 8's default collation: case- and accent-insensitiv
 
 ### MySQL Functions
 
-Default build registers fixed-arity implementations through `Database::load` (for example `REPLACE`, `CONCAT` with 1..=8 arguments, `ROUND`, `UUID`, `ISNULL` over common types). Variadic/`accepts_any_args` forms and reliable use on length-bounded column types wait on `hook-functions` / [#412](https://github.com/KipData/KiteSQL/issues/412).
+Default build registers fixed-arity implementations through `Database::load` (for example `REPLACE`, `CONCAT` with 1..=8 arguments, `ROUND`, `UUID`, `ISNULL` over common types). Arguments are resolved by implicit cast ([#418](https://github.com/KipData/KiteSQL/pull/418)), so length-bounded `VARCHAR(n)`, `DECIMAL(p,s)`, `VARBINARY(n)`, `TIME(n)` and `TIMESTAMP(n)` columns reach functions declared on the unbounded type, and NULL arguments resolve. Still open: variadic/`accepts_any_args` forms (`GREATEST`/`LEAST`, `CONCAT` over 8 arguments) wait on `hook-functions`, and numeric arguments to `VARCHAR` parameters (for example `CONCAT('a', 1)`, `LENGTH(int_col)`) are not an implicit cast in core.
 
 ### NULL Ordering (`hook-nulls-first`)
 

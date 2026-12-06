@@ -78,7 +78,6 @@ fn locate_character_positions_not_bytes() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
 fn round_with_decimal() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let mut db = database(&dir)?;
@@ -170,7 +169,7 @@ fn hex_with_bigint_column() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
+#[ignore = "needs numeric -> VARCHAR argument casts, not an implicit cast in core (#418 follow-up)"]
 fn length_with_int_column() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let mut db = database(&dir)?;
@@ -194,7 +193,7 @@ fn length_with_int_column() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
+#[ignore = "needs numeric -> VARCHAR argument casts, not an implicit cast in core (#418 follow-up)"]
 fn concat_with_numeric_arguments() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -223,7 +222,7 @@ fn concat_variadic_1_to_6_args() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
+#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_with_integers() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -237,7 +236,7 @@ fn greatest_least_with_integers() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
+#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_with_null() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -248,7 +247,7 @@ fn greatest_least_with_null() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
+#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_more_than_4_args() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -285,7 +284,6 @@ fn position_in_syntax_matches_mysql() -> Result<(), DatabaseError> {
 
 // String function edge cases from mysql-test func_str/lpad/rpad.test.
 #[test]
-#[ignore = "needs hook-functions / exact-type binder workarounds"]
 fn string_function_edge_cases_match_mysql() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;

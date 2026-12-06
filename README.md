@@ -14,7 +14,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "2a57f09d279e44c2d510d7aa72b7e24c1efe893b" }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "522eb0057dc03efc30bc033325bef9e6308f7b92" }
 kite_sql_mysql = { git = "https://github.com/alexskinner/KiteSQL-MySQL" }
 ```
 
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upstream status
 
-Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`2a57f09`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
+Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`522eb00`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |

@@ -30,7 +30,7 @@ hook-upsert = []
 [dependencies]
 # Pinned to KipData/KiteSQL main (pluggable SqlDialect / DynDialect, dialect-owned
 # parsing, comparison coercion, session autocommit, prefix indexes).
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "2a57f09d279e44c2d510d7aa72b7e24c1efe893b", default-features = false, features = ["parser", "decimal"] }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "522eb0057dc03efc30bc033325bef9e6308f7b92", default-features = false, features = ["parser", "decimal"] }
 sqlparser = { version = "0.61", default-features = false, features = ["std", "visitor"] }
 ordered-float = "4.6"
 uuid = { version = "1.10", features = ["v4"] }
@@ -38,7 +38,7 @@ rust_decimal = { version = "1", default-features = false, features = ["std"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "2a57f09d279e44c2d510d7aa72b7e24c1efe893b", default-features = false, features = ["time", "macros", "parser", "lmdb", "spill", "decimal", "orm", "copy"] }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "522eb0057dc03efc30bc033325bef9e6308f7b92", default-features = false, features = ["time", "macros", "parser", "lmdb", "spill", "decimal", "orm", "copy"] }
 tempfile = "3.10"
 sqllogictest = "0.29.1"
 glob = "0.3"

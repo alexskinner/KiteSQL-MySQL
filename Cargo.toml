@@ -13,14 +13,14 @@ categories = ["development-tools", "database"]
 [features]
 # Default builds and tests target KipData/KiteSQL main with only the hooks that
 # upstream already exposes (SqlDialect::parse, comparison_type, boolean_text,
-# begin_commits_active_transaction, DataTypeMapper, SqlParser::with_set_autocommit,
-# prefix indexes). Optional hook-* features keep MySQL behaviour that still needs
+# begin_commits_active_transaction, nulls_first, arithmetic and aggregate result types,
+# DataTypeMapper, SqlParser::with_set_autocommit, prefix indexes, function lookup by
+# implicit cast with Any and variadic parameters). Optional hook-* features keep MySQL behaviour that still needs
 # upstream APIs; enabling them against current main will not compile until those
 # hooks land (see README "Upstream status").
 default = []
 hook-functions = []
 hook-collation = []
-hook-nulls-first = []
 hook-numeric-typing = []
 hook-column-display = []
 hook-identity = []

@@ -14,7 +14,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "522eb0057dc03efc30bc033325bef9e6308f7b92" }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "5084fea1e56a0b4a56ba7c5833c126d33dcd2ea2" }
 kite_sql_mysql = { git = "https://github.com/alexskinner/KiteSQL-MySQL" }
 ```
 
@@ -54,21 +54,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upstream status
 
-Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`522eb00`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
+Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`5084fea`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
-| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, fixed-arity scalar functions via `Database::load`, resolved by implicit cast | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#418](https://github.com/KipData/KiteSQL/pull/418) |
-| `hook-functions` | Variadic / `accepts_any_args` functions (`GREATEST`/`LEAST`, open-ended `CONCAT`, …) and `return_type_for` | `ScalarFunctionImpl::{accepts_arity,accepts_any_args,return_type_for}`; implicit-cast lookup itself landed in [#418](https://github.com/KipData/KiteSQL/pull/418) ([#412](https://github.com/KipData/KiteSQL/issues/412)) |
+| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters) | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410) |
+| `hook-functions` | `GREATEST`/`LEAST` and a runtime-arity `ROUND`, whose result type follows the arguments | `ScalarFunctionImpl::return_type_for`; variadic and `Any` parameters landed in [#423](https://github.com/KipData/KiteSQL/pull/423) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
-| `hook-nulls-first` | NULLs first ascending / last descending | Dialect `nulls_first` hook |
-| `hook-numeric-typing` | Exact DECIMAL literals, `/` and `AVG` scale rules, arithmetic result types | Dialect `number_literal` / `arithmetic_return_type` / `avg_return_type` hooks |
-| `hook-column-display` | Preserve MySQL display types (`tinytext`, `bit(1)`, `serial`, …) in catalogs | `ColumnTypeSpec` / display-type mapping beyond `LogicalType` |
-| `hook-identity` | `AUTO_INCREMENT` / `SERIAL` identity, `LAST_INSERT_ID()`, zero-generates | Identity / `identity_zero_generates` hooks |
-| `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks |
-| `hook-upsert` | `ON DUPLICATE KEY UPDATE` and MySQL affected-row counts | Upsert dialect hooks (upstream [#408](https://github.com/KipData/KiteSQL/pull/408) not merged) |
+| `hook-numeric-typing` | Exact DECIMAL literals | Dialect `number_literal` hook (`/`, `AVG` and arithmetic result types landed in [#428](https://github.com/KipData/KiteSQL/pull/428)) |
+| `hook-column-display` | Preserve MySQL display types (`tinytext`, `bit(1)`, `serial`, …) in catalogs | `ColumnTypeSpec` / display-type mapping beyond `LogicalType` (draft [#434](https://github.com/KipData/KiteSQL/pull/434) open) |
+| `hook-identity` | `AUTO_INCREMENT` / `SERIAL` identity, `LAST_INSERT_ID()`, zero-generates | Identity / `identity_zero_generates` hooks (draft [#433](https://github.com/KipData/KiteSQL/pull/433) open) |
+| `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks (draft [#432](https://github.com/KipData/KiteSQL/pull/432) open) |
+| `hook-upsert` | `ON DUPLICATE KEY UPDATE` and MySQL affected-row counts | Upsert dialect hooks (upstream [#408](https://github.com/KipData/KiteSQL/pull/408) was closed unmerged; `ON DUPLICATE KEY UPDATE` is rejected upstream, and no PR is open) |
 
-Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. UDAFs and statement undo-log support are likewise waiting on upstream extension points and are not exposed yet.
+Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. UDAFs ([#437](https://github.com/KipData/KiteSQL/pull/437), open) and statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) are likewise waiting on upstream and are not exposed yet.
 
 ## Features
 
@@ -95,15 +94,22 @@ Identity columns with `AUTO_INCREMENT` are supported when the identity hook is a
 - `LAST_INSERT_ID()` returns the last generated ID
 - `LAST_INSERT_ID(expr)` sets and returns a value
 
-### Exact-Value Arithmetic (`hook-numeric-typing`)
+### Exact-Value Arithmetic and AVG (default)
 
-- **Exact Decimal Literals**: Numbers with a decimal point and no exponent (`0.1`, `.5`, `2.50`) are treated as exact `DECIMAL` values, so `0.1 + 0.2 = 0.3` exactly
-- **Division**: `/` on exact values produces `DECIMAL` with scale = dividend scale + 4, so `7 / 2 = 3.5000` and `1.0 / 3 = 0.33333`
-- **Arithmetic Operations**:
-  - `*` adds operand scales (`1.10 * 2.5 = 2.750`)
+Through the dialect's `plus_types`, `minus_types`, `multiply_types`, `divide_types`, `modulo_types` and `aggregate_types` settings ([#428](https://github.com/KipData/KiteSQL/pull/428)):
+
+- **Division**: `/` on exact values (integers and `DECIMAL`) produces `DECIMAL` with scale = dividend scale + 4, so `7 / 2` is `3.5` and `1 / 3` is `0.3333`
+- **Arithmetic Operations** when an operand is `DECIMAL`:
+  - `*` adds operand scales (`DECIMAL(10,2) * DECIMAL(5,3)` has scale 5)
   - `+`, `-`, `%` keep the larger scale
-  - `%` and `MOD()` take the dividend's sign
+  - Integer `+`, `-`, `*`, `%` keep the engine's integer types; `FLOAT`, `DOUBLE` and string operands keep the engine's `DOUBLE` arithmetic
+- **AVG** of an exact value is `DECIMAL(p + 4, s + 4)` (at most `DECIMAL(65,30)`); other arguments give `DOUBLE`
+- **Rounding**: results are rounded to the result scale, half away from zero, but not padded with trailing zeros (`1.875` for a scale of 6, where MySQL shows `1.875000`)
 - **Integer Division**: `DIV` performs integer division, truncating toward zero, with the precedence of `*` and `/`
+
+### Exact Decimal Literals (`hook-numeric-typing`)
+
+- Numbers with a decimal point and no exponent (`0.1`, `.5`, `2.50`) are treated as exact `DECIMAL` values, so `0.1 + 0.2 = 0.3` exactly and `ROUND(1.005, 2)` is `1.01`. Needs a dialect hook for numeric literals, which upstream does not have yet.
 - **Division by Zero**: Returns `NULL` with warning code 1365 (needs `hook-diagnostics`)
 - **Precision Limits**: Values hold up to 28 significant digits
 
@@ -119,11 +125,11 @@ Text comparison follows MySQL 8's default collation: case- and accent-insensitiv
 
 ### MySQL Functions
 
-Default build registers fixed-arity implementations through `Database::load` (for example `REPLACE`, `CONCAT` with 1..=8 arguments, `ROUND`, `UUID`, `ISNULL` over common types). Arguments are resolved by implicit cast ([#418](https://github.com/KipData/KiteSQL/pull/418)), so length-bounded `VARCHAR(n)`, `DECIMAL(p,s)`, `VARBINARY(n)`, `TIME(n)` and `TIMESTAMP(n)` columns reach functions declared on the unbounded type, and NULL arguments resolve. Still open: variadic/`accepts_any_args` forms (`GREATEST`/`LEAST`, `CONCAT` over 8 arguments) wait on `hook-functions`, and numeric arguments to `VARCHAR` parameters (for example `CONCAT('a', 1)`, `LENGTH(int_col)`) are not an implicit cast in core.
+Default build registers implementations through `Database::load` (for example `REPLACE`, `CONCAT` and `CONCAT_WS` with any number of arguments of any type, `LENGTH`, `HEX` and `ISNULL` over any type, `ROUND`, `UUID`). `GREATEST`/`LEAST` and a runtime-arity `ROUND` need a result type that follows the arguments and wait on `hook-functions`.
 
-### NULL Ordering (`hook-nulls-first`)
+### NULL Ordering (default)
 
-Results order NULLs as MySQL does: NULLs first when ascending, NULLs last when descending.
+Results order NULLs as MySQL does: NULLs first when ascending, NULLs last when descending, through the dialect's `nulls_first` setting ([#427](https://github.com/KipData/KiteSQL/pull/427)).
 
 ### Warning Codes (`hook-diagnostics`)
 

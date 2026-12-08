@@ -25,25 +25,6 @@ use std::sync::Arc;
 
 const TEXT: LogicalType = LogicalType::Varchar(None, CharLengthUnits::Characters);
 
-const ISNULL_ARG_TYPES: &[LogicalType] = &[
-    LogicalType::Boolean,
-    LogicalType::Tinyint,
-    LogicalType::Smallint,
-    LogicalType::Integer,
-    LogicalType::Bigint,
-    LogicalType::UTinyint,
-    LogicalType::USmallint,
-    LogicalType::UInteger,
-    LogicalType::UBigint,
-    LogicalType::Float,
-    LogicalType::Double,
-    LogicalType::Decimal(None, None),
-    TEXT,
-    LogicalType::Date,
-    LogicalType::DateTime,
-    LogicalType::SqlNull,
-];
-
 /// MySQL scalar functions for `Database::load(CatalogKind::ScalarFunction(..))`.
 #[derive(Debug, Default)]
 pub struct MySqlFunctions;
@@ -53,7 +34,7 @@ impl MySqlFunctions {
     pub fn scalar_functions() -> Vec<Arc<dyn ScalarFunctionImpl>> {
         let mut functions: Vec<Arc<dyn ScalarFunctionImpl>> = vec![
             Replace::new(),
-            Length::new(TEXT),
+            Length::new(LogicalType::Any),
             SubstringIndex::new(),
             Locate::new(2),
             Locate::new(3),
@@ -73,14 +54,12 @@ impl MySqlFunctions {
             IntegerDivide::new(),
         ];
 
-        // Upstream resolves arguments by implicit cast (KipData/KiteSQL#418), preferring the
-        // closest overload. HEX, ISNULL and ROUND keep one overload per type on purpose: their
-        // behaviour or result type follows the argument type (for example integers must not go
-        // through DOUBLE).
-        for arg_type in ISNULL_ARG_TYPES {
-            functions.push(Hex::new(arg_type.clone()));
-            functions.push(IsNull::new(arg_type.clone()));
-        }
+        // Upstream resolves arguments by implicit cast (KipData/KiteSQL#418) and takes `Any`
+        // parameters and variadic functions (#423). HEX and ISNULL read the argument's own
+        // value, so one `Any` overload serves every type. ROUND keeps one overload per type:
+        // its result type follows the argument type (integers must not go through DOUBLE).
+        functions.push(Hex::new(LogicalType::Any));
+        functions.push(IsNull::new(LogicalType::Any));
         for arg_type in [
             LogicalType::Tinyint,
             LogicalType::Smallint,
@@ -97,17 +76,13 @@ impl MySqlFunctions {
             functions.push(Round::new_with_decimals_for(arg_type, LogicalType::Integer));
         }
 
-        for arity in 1..=8 {
-            functions.push(Concat::new(arity));
-        }
-        for arity in 2..=8 {
-            functions.push(ConcatWs::new(arity));
-        }
+        functions.push(Concat::new());
+        functions.push(ConcatWs::new());
 
+        // GREATEST/LEAST and a ROUND with a runtime arity need a result type that follows the
+        // arguments, which upstream does not offer (`return_type_for`).
         #[cfg(feature = "hook-functions")]
         {
-            functions.push(Concat::new_variadic());
-            functions.push(ConcatWs::new_variadic());
             functions.push(Greatest::new());
             functions.push(Least::new());
             functions.push(Round::new_variadic());
@@ -185,6 +160,7 @@ impl Replace {
             summary: FunctionSummary {
                 name: "replace".into(),
                 arg_types: vec![TEXT, TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -238,6 +214,7 @@ impl Length {
             summary: FunctionSummary {
                 name: "length".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }
@@ -280,35 +257,21 @@ impl ScalarFunctionImpl for Length {
     }
 }
 
-/// `CONCAT(str1, str2, ...)`: concatenates all arguments. Returns NULL if any argument is NULL.
+/// `CONCAT(value, ...)`: concatenates all arguments of any type, one or more. Returns NULL if any
+/// argument is NULL.
 #[derive(Debug)]
 pub struct Concat {
     summary: FunctionSummary,
-    #[cfg(feature = "hook-functions")]
-    variadic: bool,
 }
 
 impl Concat {
-    pub fn new(arity: usize) -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "concat".into(),
-                arg_types: vec![TEXT; arity],
+                arg_types: vec![LogicalType::Any],
+                variadic: true,
             },
-            #[cfg(feature = "hook-functions")]
-            variadic: false,
-        })
-    }
-
-    /// Runtime-arity registration (fork hook).
-    #[cfg(feature = "hook-functions")]
-    pub fn new_variadic() -> Arc<Self> {
-        Arc::new(Self {
-            summary: FunctionSummary {
-                name: "concat".into(),
-                arg_types: vec![TEXT],
-            },
-            variadic: true,
         })
     }
 }
@@ -346,52 +309,24 @@ impl ScalarFunctionImpl for Concat {
     fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_any_args(&self) -> bool {
-        self.variadic
-    }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_arity(&self, n: usize) -> bool {
-        if self.variadic {
-            n >= 1
-        } else {
-            n == self.summary.arg_types.len()
-        }
-    }
 }
 
-/// `CONCAT_WS(separator, str1, str2, ...)`: concatenates strings with separator. Skips NULL values.
-/// Returns NULL if separator is NULL.
+/// `CONCAT_WS(separator, value, ...)`: concatenates values of any type with the separator,
+/// skipping NULL values. Returns NULL if the separator is NULL. Replaces the engine's
+/// `concat_ws`, which formats values with the engine's casts instead of MySQL's.
 #[derive(Debug)]
 pub struct ConcatWs {
     summary: FunctionSummary,
-    #[cfg(feature = "hook-functions")]
-    variadic: bool,
 }
 
 impl ConcatWs {
-    pub fn new(arity: usize) -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             summary: FunctionSummary {
                 name: "concat_ws".into(),
-                arg_types: vec![TEXT; arity],
+                arg_types: vec![TEXT, LogicalType::Any],
+                variadic: true,
             },
-            #[cfg(feature = "hook-functions")]
-            variadic: false,
-        })
-    }
-
-    /// Runtime-arity registration (fork hook).
-    #[cfg(feature = "hook-functions")]
-    pub fn new_variadic() -> Arc<Self> {
-        Arc::new(Self {
-            summary: FunctionSummary {
-                name: "concat_ws".into(),
-                arg_types: vec![TEXT, TEXT],
-            },
-            variadic: true,
         })
     }
 }
@@ -434,20 +369,6 @@ impl ScalarFunctionImpl for ConcatWs {
     fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
     }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_any_args(&self) -> bool {
-        self.variadic
-    }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_arity(&self, n: usize) -> bool {
-        if self.variadic {
-            n >= 2
-        } else {
-            n == self.summary.arg_types.len()
-        }
-    }
 }
 
 /// `SUBSTRING_INDEX(str, delim, count)`: returns substring before count occurrences of delim.
@@ -462,6 +383,7 @@ impl SubstringIndex {
             summary: FunctionSummary {
                 name: "substring_index".into(),
                 arg_types: vec![TEXT, TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -566,6 +488,7 @@ impl Locate {
             summary: FunctionSummary {
                 name: "locate".into(),
                 arg_types,
+                variadic: false,
             },
         })
     }
@@ -651,6 +574,7 @@ impl Instr {
             summary: FunctionSummary {
                 name: "instr".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -709,6 +633,7 @@ impl FindInSet {
             summary: FunctionSummary {
                 name: "find_in_set".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -760,6 +685,7 @@ impl Left {
             summary: FunctionSummary {
                 name: "left".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -815,6 +741,7 @@ impl Right {
             summary: FunctionSummary {
                 name: "right".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -871,6 +798,7 @@ impl Lpad {
             summary: FunctionSummary {
                 name: "lpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
+                variadic: false,
             },
         })
     }
@@ -946,6 +874,7 @@ impl Rpad {
             summary: FunctionSummary {
                 name: "rpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
+                variadic: false,
             },
         })
     }
@@ -1020,6 +949,7 @@ impl Repeat {
             summary: FunctionSummary {
                 name: "repeat".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -1080,6 +1010,7 @@ impl Reverse {
             summary: FunctionSummary {
                 name: "reverse".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1123,6 +1054,7 @@ impl Ltrim {
             summary: FunctionSummary {
                 name: "ltrim".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1166,6 +1098,7 @@ impl Rtrim {
             summary: FunctionSummary {
                 name: "rtrim".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1210,6 +1143,7 @@ impl Hex {
             summary: FunctionSummary {
                 name: "hex".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }
@@ -1294,6 +1228,7 @@ impl Uuid {
             summary: FunctionSummary {
                 name: "uuid".into(),
                 arg_types: vec![],
+                variadic: false,
             },
         })
     }
@@ -1714,6 +1649,7 @@ impl Ifnull {
             summary: FunctionSummary {
                 name: "ifnull".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -1771,6 +1707,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1786,6 +1723,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![arg_type, decimals],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1799,6 +1737,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![LogicalType::Double],
+                variadic: false,
             },
             variadic: true,
         })
@@ -2000,6 +1939,7 @@ impl IntegerDivide {
             summary: FunctionSummary {
                 name: INTEGER_DIVIDE.into(),
                 arg_types: vec![LogicalType::Bigint, LogicalType::Bigint],
+                variadic: false,
             },
         })
     }
@@ -2131,6 +2071,7 @@ impl IsNull {
             summary: FunctionSummary {
                 name: "isnull".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }

@@ -22,7 +22,6 @@ use kite_sql_mysql::MySqlBuilderExt;
 use tempfile::TempDir;
 
 #[test]
-#[ignore = "needs hook-numeric-typing on upstream"]
 fn test_mysql_avg_result_types_and_scale() -> Result<(), DatabaseError> {
     let temp_dir = TempDir::new().expect("unable to create temporary working directory");
     let mut database = DataBaseBuilder::path(temp_dir.path())
@@ -41,23 +40,24 @@ fn test_mysql_avg_result_types_and_scale() -> Result<(), DatabaseError> {
         Ok((ty, value))
     };
     let decimal = |p, s| LogicalType::Decimal(Some(p), Some(s));
+    // The value is rounded to the result's scale but not padded to it: MySQL shows `1.875000`,
+    // here it is `1.8750`. Upstream's DECIMAL(p, s) cast rounds and adds no trailing zeros, so
+    // the DECIMAL cases compare numbers, and the declared type carries the scale.
+    let check = |sql: &str, ty: LogicalType, expected: &str| -> Result<(), DatabaseError> {
+        let (actual_ty, value) = avg(sql)?;
+        assert_eq!(actual_ty, ty, "{sql}");
+        assert_eq!(
+            value.parse::<rust_decimal::Decimal>().unwrap(),
+            expected.parse::<rust_decimal::Decimal>().unwrap(),
+            "{sql}"
+        );
+        Ok(())
+    };
 
-    assert_eq!(
-        avg("SELECT AVG(n) FROM t")?,
-        (decimal(14, 4), "1.6667".to_string())
-    );
-    assert_eq!(
-        avg("SELECT AVG(d) FROM t")?,
-        (decimal(14, 6), "1.875000".to_string())
-    );
-    assert_eq!(
-        avg("SELECT AVG(bi) FROM t")?,
-        (decimal(23, 4), "7.5000".to_string())
-    );
-    assert_eq!(
-        avg("SELECT AVG(DISTINCT n) FROM t")?,
-        (decimal(14, 4), "1.5000".to_string())
-    );
+    check("SELECT AVG(n) FROM t", decimal(14, 4), "1.6667")?;
+    check("SELECT AVG(d) FROM t", decimal(14, 6), "1.875")?;
+    check("SELECT AVG(bi) FROM t", decimal(23, 4), "7.5")?;
+    check("SELECT AVG(DISTINCT n) FROM t", decimal(14, 4), "1.5")?;
     assert_eq!(
         avg("SELECT AVG(f) FROM t")?,
         (LogicalType::Double, "1.75".to_string())

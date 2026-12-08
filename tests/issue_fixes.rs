@@ -109,7 +109,6 @@ fn hex_boolean() -> Result<(), DatabaseError> {
 
 // Issue 4: Truly variadic (11+ arguments work)
 #[test]
-#[ignore = "needs hook-functions: variadic CONCAT (#418 resolves fixed arity only)"]
 fn concat_variadic() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;

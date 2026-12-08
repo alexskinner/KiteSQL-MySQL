@@ -169,7 +169,6 @@ fn hex_with_bigint_column() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs numeric -> VARCHAR argument casts, not an implicit cast in core (#418 follow-up)"]
 fn length_with_int_column() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let mut db = database(&dir)?;
@@ -193,7 +192,6 @@ fn length_with_int_column() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs numeric -> VARCHAR argument casts, not an implicit cast in core (#418 follow-up)"]
 fn concat_with_numeric_arguments() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;

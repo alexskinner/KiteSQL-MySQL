@@ -183,6 +183,7 @@ impl Replace {
             summary: FunctionSummary {
                 name: "replace".into(),
                 arg_types: vec![TEXT, TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -236,6 +237,7 @@ impl Length {
             summary: FunctionSummary {
                 name: "length".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }
@@ -292,6 +294,7 @@ impl Concat {
             summary: FunctionSummary {
                 name: "concat".into(),
                 arg_types: vec![TEXT; arity],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -305,6 +308,7 @@ impl Concat {
             summary: FunctionSummary {
                 name: "concat".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
             variadic: true,
         })
@@ -375,6 +379,7 @@ impl ConcatWs {
             summary: FunctionSummary {
                 name: "concat_ws".into(),
                 arg_types: vec![TEXT; arity],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -388,6 +393,7 @@ impl ConcatWs {
             summary: FunctionSummary {
                 name: "concat_ws".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
             variadic: true,
         })
@@ -460,6 +466,7 @@ impl SubstringIndex {
             summary: FunctionSummary {
                 name: "substring_index".into(),
                 arg_types: vec![TEXT, TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -564,6 +571,7 @@ impl Locate {
             summary: FunctionSummary {
                 name: "locate".into(),
                 arg_types,
+                variadic: false,
             },
         })
     }
@@ -649,6 +657,7 @@ impl Instr {
             summary: FunctionSummary {
                 name: "instr".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -707,6 +716,7 @@ impl FindInSet {
             summary: FunctionSummary {
                 name: "find_in_set".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -758,6 +768,7 @@ impl Left {
             summary: FunctionSummary {
                 name: "left".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -813,6 +824,7 @@ impl Right {
             summary: FunctionSummary {
                 name: "right".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -869,6 +881,7 @@ impl Lpad {
             summary: FunctionSummary {
                 name: "lpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
+                variadic: false,
             },
         })
     }
@@ -944,6 +957,7 @@ impl Rpad {
             summary: FunctionSummary {
                 name: "rpad".into(),
                 arg_types: vec![TEXT, LogicalType::Integer, TEXT],
+                variadic: false,
             },
         })
     }
@@ -1018,6 +1032,7 @@ impl Repeat {
             summary: FunctionSummary {
                 name: "repeat".into(),
                 arg_types: vec![TEXT, LogicalType::Integer],
+                variadic: false,
             },
         })
     }
@@ -1078,6 +1093,7 @@ impl Reverse {
             summary: FunctionSummary {
                 name: "reverse".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1121,6 +1137,7 @@ impl Ltrim {
             summary: FunctionSummary {
                 name: "ltrim".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1164,6 +1181,7 @@ impl Rtrim {
             summary: FunctionSummary {
                 name: "rtrim".into(),
                 arg_types: vec![TEXT],
+                variadic: false,
             },
         })
     }
@@ -1208,6 +1226,7 @@ impl Hex {
             summary: FunctionSummary {
                 name: "hex".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }
@@ -1292,6 +1311,7 @@ impl Uuid {
             summary: FunctionSummary {
                 name: "uuid".into(),
                 arg_types: vec![],
+                variadic: false,
             },
         })
     }
@@ -1712,6 +1732,7 @@ impl Ifnull {
             summary: FunctionSummary {
                 name: "ifnull".into(),
                 arg_types: vec![TEXT, TEXT],
+                variadic: false,
             },
         })
     }
@@ -1769,6 +1790,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1784,6 +1806,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![arg_type, decimals],
+                variadic: false,
             },
             #[cfg(feature = "hook-functions")]
             variadic: false,
@@ -1797,6 +1820,7 @@ impl Round {
             summary: FunctionSummary {
                 name: "round".into(),
                 arg_types: vec![LogicalType::Double],
+                variadic: false,
             },
             variadic: true,
         })
@@ -1998,6 +2022,7 @@ impl IntegerDivide {
             summary: FunctionSummary {
                 name: INTEGER_DIVIDE.into(),
                 arg_types: vec![LogicalType::Bigint, LogicalType::Bigint],
+                variadic: false,
             },
         })
     }
@@ -2129,6 +2154,7 @@ impl IsNull {
             summary: FunctionSummary {
                 name: "isnull".into(),
                 arg_types: vec![arg_type],
+                variadic: false,
             },
         })
     }

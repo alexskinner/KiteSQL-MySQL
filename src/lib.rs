@@ -43,8 +43,9 @@ pub mod functions;
 mod truthiness;
 pub use functions::MySqlFunctions;
 
-use kite_sql::dialect::SqlDialect;
+use kite_sql::dialect::{ComputeTypes, SqlDialect};
 use kite_sql::errors::DatabaseError;
+use kite_sql::expression::agg::AggKind;
 use kite_sql::expression::BinaryOperator;
 use kite_sql::parser::generic::{DataTypeMapper, SqlParser};
 use kite_sql::types::value::DataValue;
@@ -63,19 +64,15 @@ use std::ops::ControlFlow;
 pub const DIALECT_MYSQL: &str = "mysql";
 
 /// MySQL's default `div_precision_increment`: the scale digits `/` and AVG add.
-#[allow(dead_code)]
 const DIV_PRECISION_INCREMENT: u8 = 4;
 /// MySQL's largest DECIMAL precision and scale.
-#[allow(dead_code)]
 const DECIMAL_MAX_PRECISION: u8 = 65;
-#[allow(dead_code)]
 const DECIMAL_MAX_SCALE: u8 = 30;
 
 /// `AVG(arg)`'s MySQL type: DECIMAL(p + 4, s + 4) for an exact-value argument of precision
 /// p and scale s, at most DECIMAL(65,30) (an integer has scale 0 and its type's digit count
 /// as precision; a DECIMAL without a declared scale has scale 0, as in MySQL); `None` (DOUBLE)
-/// for anything else. Kept for unit tests / future `hook-numeric-typing`.
-#[allow(dead_code)]
+/// for anything else.
 fn mysql_avg_type(arg: &LogicalType) -> Option<LogicalType> {
     let (precision, scale) = match arg {
         // BOOLEAN is TINYINT(1) in MySQL: AVG(b) is DECIMAL(7,4).
@@ -101,7 +98,6 @@ fn mysql_avg_type(arg: &LogicalType) -> Option<LogicalType> {
 /// a DECIMAL keeps its declared precision and scale, precision `None` when undeclared.
 /// `None` for FLOAT, DOUBLE, strings and the rest, and for a DECIMAL without a declared
 /// scale, whose values carry their own scale.
-#[allow(dead_code)]
 fn exact_digits(ty: &LogicalType) -> Option<(Option<u8>, u8)> {
     Some(match ty {
         LogicalType::Boolean | LogicalType::Tinyint | LogicalType::UTinyint => (Some(3), 0),
@@ -120,8 +116,7 @@ fn exact_digits(ty: &LogicalType) -> Option<(Option<u8>, u8)> {
 /// DECIMAL(65,30). Integer `+ - * %` keep the engine's integer types, and an operand that is
 /// FLOAT, DOUBLE or a string keeps the engine's (DOUBLE) arithmetic. A DECIMAL operand
 /// without a declared scale gives DECIMAL without scale (each value keeps the scale the
-/// operation gives it). Kept for unit tests / future `hook-numeric-typing`.
-#[allow(dead_code)]
+/// operation gives it).
 fn mysql_arithmetic_type(
     op: &BinaryOperator,
     left: &LogicalType,
@@ -458,6 +453,58 @@ impl SqlDialect for MySqlDialect {
 
     fn begin_commits_active_transaction(&self) -> bool {
         true
+    }
+
+    /// MySQL sorts NULLs first ascending and last descending.
+    fn nulls_first(&self, asc: bool) -> bool {
+        asc
+    }
+
+    fn plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        arithmetic_types(&BinaryOperator::Plus, left, right)
+    }
+
+    fn minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        arithmetic_types(&BinaryOperator::Minus, left, right)
+    }
+
+    fn multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        arithmetic_types(&BinaryOperator::Multiply, left, right)
+    }
+
+    fn divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        arithmetic_types(&BinaryOperator::Divide, left, right)
+    }
+
+    fn modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        arithmetic_types(&BinaryOperator::Modulo, left, right)
+    }
+
+    /// `AVG` over exact values sums them exactly and returns a DECIMAL with four more scale
+    /// digits ([`mysql_avg_type`]); every other aggregate keeps the engine's types.
+    fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
+        if !matches!(kind, AggKind::Avg) {
+            return ComputeTypes::default();
+        }
+        match (exact_digits(arg), mysql_avg_type(arg)) {
+            (Some((_, scale)), Some(result)) => ComputeTypes {
+                compute: Some(LogicalType::Decimal(None, Some(scale))),
+                result: Some(result),
+            },
+            _ => ComputeTypes::default(),
+        }
+    }
+}
+
+/// `left <op> right` on exact values is computed in DECIMAL and cast to MySQL's result type
+/// ([`mysql_arithmetic_type`]); everything else keeps the engine's types.
+fn arithmetic_types(op: &BinaryOperator, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+    match mysql_arithmetic_type(op, left, right) {
+        Some(result) => ComputeTypes {
+            compute: Some(LogicalType::Decimal(None, None)),
+            result: Some(result),
+        },
+        None => ComputeTypes::default(),
     }
 }
 

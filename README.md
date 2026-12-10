@@ -14,7 +14,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "5084fea1e56a0b4a56ba7c5833c126d33dcd2ea2" }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "460662d532c266cac529831bf3d35cd0de32427a" }
 kite_sql_mysql = { git = "https://github.com/alexskinner/KiteSQL-MySQL" }
 ```
 
@@ -54,11 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upstream status
 
-Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`5084fea`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
+Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`460662d`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
-| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters) | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410) |
+| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437) |
 | `hook-functions` | `GREATEST`/`LEAST` and a runtime-arity `ROUND`, whose result type follows the arguments | `ScalarFunctionImpl::return_type_for`; variadic and `Any` parameters landed in [#423](https://github.com/KipData/KiteSQL/pull/423) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-numeric-typing` | Exact DECIMAL literals | Dialect `number_literal` hook (`/`, `AVG` and arithmetic result types landed in [#428](https://github.com/KipData/KiteSQL/pull/428)) |
@@ -67,7 +67,7 @@ Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`5084fea
 | `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks (draft [#432](https://github.com/KipData/KiteSQL/pull/432) open) |
 | `hook-upsert` | `ON DUPLICATE KEY UPDATE` and MySQL affected-row counts | Upsert dialect hooks (upstream [#408](https://github.com/KipData/KiteSQL/pull/408) was closed unmerged; `ON DUPLICATE KEY UPDATE` is rejected upstream, and no PR is open) |
 
-Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. UDAFs ([#437](https://github.com/KipData/KiteSQL/pull/437), open) and statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) are likewise waiting on upstream and are not exposed yet.
+Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. Statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) is likewise waiting on upstream and is not exposed yet. User-defined aggregates ([#437](https://github.com/KipData/KiteSQL/pull/437)) work under the MySQL dialect; this crate does not register any itself, so register one with `Database::load(CatalogKind::AggFunction(..))` (see `tests/mysql_udaf.rs`).
 
 ## Features
 
@@ -144,7 +144,7 @@ Not yet modeled, or gated on upstream hooks:
 - Per-column collation metadata beyond "byte-wise or not"
 - Error 1267 (illegal mix of collations) outside `LIKE`
 - `ON DUPLICATE KEY UPDATE` (`hook-upsert`)
-- User-defined aggregates and statement undo log
+- Statement undo log (draft #431)
 
 ## See Also
 

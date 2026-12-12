@@ -220,7 +220,6 @@ fn concat_variadic_1_to_6_args() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_with_integers() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -234,7 +233,6 @@ fn greatest_least_with_integers() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_with_null() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -245,7 +243,6 @@ fn greatest_least_with_null() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_more_than_4_args() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;

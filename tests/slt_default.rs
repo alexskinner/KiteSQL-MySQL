@@ -94,6 +94,7 @@ const DEFAULT_SLT: &[&str] = &[
     "tests/slt_mysql/like_escape_case.slt",
     "tests/slt_mysql/cast_target_types.slt",
     "tests/slt_mysql/alter_table_add_column.slt",
+    "tests/slt_mysql/greatest_least.slt",
 ];
 
 #[test]

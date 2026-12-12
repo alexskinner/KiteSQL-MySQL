@@ -59,7 +59,7 @@ Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`460662d
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
 | *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437) |
-| `hook-functions` | `GREATEST`/`LEAST` and a runtime-arity `ROUND`, whose result type follows the arguments | `ScalarFunctionImpl::return_type_for`; variadic and `Any` parameters landed in [#423](https://github.com/KipData/KiteSQL/pull/423) |
+| `hook-functions` | Fork-only trait methods (`accepts_any_args`, `return_type_for`) kept for the fork build; nothing in the default build needs it any more | none: `GREATEST`/`LEAST` and `ROUND` over any type now use variadic and `Any` overloads ([#423](https://github.com/KipData/KiteSQL/pull/423)) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-numeric-typing` | Exact DECIMAL literals | Dialect `number_literal` hook (`/`, `AVG` and arithmetic result types landed in [#428](https://github.com/KipData/KiteSQL/pull/428)) |
 | `hook-column-display` | Preserve MySQL display types (`tinytext`, `bit(1)`, `serial`, …) in catalogs | `ColumnTypeSpec` / display-type mapping beyond `LogicalType` (draft [#434](https://github.com/KipData/KiteSQL/pull/434) open) |
@@ -125,7 +125,7 @@ Text comparison follows MySQL 8's default collation: case- and accent-insensitiv
 
 ### MySQL Functions
 
-Default build registers implementations through `Database::load` (for example `REPLACE`, `CONCAT` and `CONCAT_WS` with any number of arguments of any type, `LENGTH`, `HEX` and `ISNULL` over any type, `ROUND`, `UUID`). `GREATEST`/`LEAST` and a runtime-arity `ROUND` need a result type that follows the arguments and wait on `hook-functions`.
+Default build registers implementations through `Database::load` (for example `REPLACE`, `CONCAT` and `CONCAT_WS` with any number of arguments of any type, `LENGTH`, `HEX` and `ISNULL` over any type, `ROUND`, `UUID`). `GREATEST`/`LEAST` take any number of arguments: one variadic overload per result type (integers, DOUBLE, DECIMAL, DATE/DATETIME/TIMESTAMP/TIME, and VARCHAR for strings and mixes), so the result type follows the arguments. Two differences from MySQL remain: a DOUBLE mixed with DECIMAL returns DECIMAL, and BOOLEAN arguments return text. `ROUND` also takes strings and booleans, rounded as DOUBLE.
 
 ### NULL Ordering (default)
 

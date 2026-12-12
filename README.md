@@ -67,6 +67,8 @@ Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`460662d
 | `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks (draft [#432](https://github.com/KipData/KiteSQL/pull/432) open) |
 | `hook-upsert` | `ON DUPLICATE KEY UPDATE` and MySQL affected-row counts | Upsert dialect hooks (upstream [#408](https://github.com/KipData/KiteSQL/pull/408) was closed unmerged; `ON DUPLICATE KEY UPDATE` is rejected upstream, and no PR is open) |
 
+Build with the `async` feature against KiteSQL's async storage API (SlateDB, `kite_sql/async`): `install_mysql_functions` is then an `async fn` (`install_mysql_functions(&mut db).await`), because `Database::load` is a future there. The `async` feature excludes the sync storages and cannot be combined with `lmdb`/`rocksdb`.
+
 Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. Statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) is likewise waiting on upstream and is not exposed yet. User-defined aggregates ([#437](https://github.com/KipData/KiteSQL/pull/437)) work under the MySQL dialect; this crate does not register any itself, so register one with `Database::load(CatalogKind::AggFunction(..))` (see `tests/mysql_udaf.rs`).
 
 ## Features

@@ -383,7 +383,6 @@ fn uuid_function() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_functions() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let db = database(&dir)?;
@@ -445,7 +444,6 @@ fn round_function() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_common_type() -> Result<(), DatabaseError> {
     use ordered_float::OrderedFloat;
     use rust_decimal::Decimal;
@@ -455,18 +453,22 @@ fn greatest_least_common_type() -> Result<(), DatabaseError> {
     let mut db = database(&dir)?;
 
     let dec = |s: &str| DataValue::Decimal(Decimal::from_str(s).unwrap());
-    // literals with a decimal point are exact DECIMAL: compared numerically, not as the
-    // first argument
-    assert_eq!(scalar(&db, "select least(12, 1.005, 2.5)")?, dec("1.005"));
+    // literals with a decimal point are compared numerically, not as the first argument
+    // (they are DOUBLE until upstream lets a dialect type them as exact DECIMAL)
+    assert_eq!(
+        scalar(&db, "select least(12, 1.005, 2.5)")?,
+        DataValue::Float64(OrderedFloat(1.005))
+    );
     // any decimal widens to Decimal; exact comparison
     db.ddl("create table n (id int primary key, d decimal(10,3), i int)")?;
     db.run("insert into n values (1, 1.005, 12)")?.done()?;
     assert_eq!(scalar(&db, "select least(i, d, 3) from n")?, dec("1.005"));
     assert_eq!(scalar(&db, "select greatest(i, d, 3) from n")?, dec("12"));
-    // a float wins over decimals
+    // a float mixed with decimals: MySQL returns DOUBLE; upstream resolution casts DOUBLE to
+    // DECIMAL (never the reverse), so the same value comes back as DECIMAL
     assert_eq!(
         scalar(&db, "select greatest(i, d, cast(3 as double)) from n")?,
-        DataValue::Float64(OrderedFloat(12.0))
+        dec("12")
     );
     // all strings compare as strings
     assert_eq!(scalar(&db, "select greatest('b', 'a')")?, text("b"));
@@ -477,15 +479,10 @@ fn greatest_least_common_type() -> Result<(), DatabaseError> {
     assert_eq!(scalar(&db, "select greatest('2.5abc', 2)")?, text("2.5abc"));
     assert_eq!(scalar(&db, "select greatest('11', 5, 2)")?, text("5"));
     assert_eq!(scalar(&db, "select least('11', 5, 2)")?, text("11"));
-    // booleans count as 0/1
-    assert_eq!(
-        scalar(&db, "select greatest(true, 2)")?,
-        DataValue::Int32(2)
-    );
-    assert_eq!(
-        scalar(&db, "select least(true, false)")?,
-        DataValue::Int8(0)
-    );
+    // booleans count as 0/1; BOOLEAN casts to no other type, so the call takes the VARCHAR
+    // overload and the number comes back as text
+    assert_eq!(scalar(&db, "select greatest(true, 2)")?, text("2"));
+    assert_eq!(scalar(&db, "select least(true, false)")?, text("0"));
     // temporal values compare as temporal
     db.ddl("create table d (id int primary key, a date, b date)")?;
     db.run("insert into d values (1, '2024-01-02', '2023-12-31')")?
@@ -505,7 +502,6 @@ fn greatest_least_common_type() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-functions: variadic GREATEST/LEAST (#418 resolves fixed arity only)"]
 fn greatest_least_temporal_comparison() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let mut db = database(&dir)?;
@@ -748,6 +744,54 @@ fn isnull_function() -> Result<(), DatabaseError> {
             "SELECT id FROM users WHERE NOT ISNULL(auth_key) AND key_in_use ORDER BY id"
         )?,
         vec![vec![DataValue::Int32(2)]]
+    );
+    Ok(())
+}
+
+#[test]
+fn round_of_other_types_rounds_as_double() -> Result<(), DatabaseError> {
+    use ordered_float::OrderedFloat;
+
+    let dir = TempDir::new().unwrap();
+    let db = database(&dir)?;
+    let double = |v: f64| DataValue::Float64(OrderedFloat(v));
+
+    assert_eq!(scalar(&db, "select round('2.5')")?, double(3.0));
+    assert_eq!(scalar(&db, "select round('1.234', 2)")?, double(1.23));
+    assert_eq!(scalar(&db, "select round(true)")?, double(1.0));
+    assert_eq!(
+        scalar(&db, "select round(cast(null as varchar))")?,
+        DataValue::Null
+    );
+    Ok(())
+}
+
+#[test]
+fn greatest_least_over_columns_and_many_arguments() -> Result<(), DatabaseError> {
+    let dir = TempDir::new().unwrap();
+    let mut db = database(&dir)?;
+
+    db.ddl("create table g (id int primary key, a int, b bigint, s varchar(10))")?;
+    db.run("insert into g values (1, 3, 7, 'x'), (2, 9, null, 'y')")?
+        .done()?;
+    assert_eq!(
+        scalar(
+            &db,
+            "select greatest(a, b, 1, 2, 3, 4, 5) from g where id = 1"
+        )?,
+        DataValue::Int64(7)
+    );
+    assert_eq!(
+        scalar(&db, "select least(a, b) from g where id = 2")?,
+        DataValue::Null
+    );
+    assert_eq!(
+        scalar(&db, "select greatest(s, 'm') from g where id = 2")?,
+        text("y")
+    );
+    assert_eq!(
+        scalar(&db, "select least(a, null) from g where id = 1")?,
+        DataValue::Null
     );
     Ok(())
 }

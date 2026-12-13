@@ -367,6 +367,10 @@ impl MySqlDialect {
             }
             ControlFlow::<()>::Continue(())
         });
+        let _ = visit_expressions_mut(stmt, |expr| {
+            null_extremum(expr);
+            ControlFlow::<()>::Continue(())
+        });
         truthiness::rewrite(stmt);
         strip_column_collations(stmt);
         // sqlparser's Display does not escape backslashes; double them so a MySQL
@@ -533,6 +537,31 @@ fn strip_auto_increment(stmt: &mut Statement) {
             });
         }
         _ => {}
+    }
+}
+
+/// `GREATEST`/`LEAST` with a literal NULL argument is NULL in MySQL whatever the other arguments are.
+/// The call is replaced by NULL here because a NULL-typed argument would fit several of the
+/// typed overloads equally well and upstream reports such a call as ambiguous.
+fn null_extremum(expr: &mut Expr) {
+    let Expr::Function(function) = expr else {
+        return;
+    };
+    let name = function.name.to_string();
+    if !(name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least")) {
+        return;
+    }
+    let FunctionArguments::List(list) = &function.args else {
+        return;
+    };
+    let has_null = list.args.iter().any(|arg| {
+        matches!(
+            arg,
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(v))) if v.value == Value::Null
+        )
+    });
+    if has_null && list.args.len() >= 2 {
+        *expr = Expr::value(Value::Null);
     }
 }
 

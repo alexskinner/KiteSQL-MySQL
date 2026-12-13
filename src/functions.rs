@@ -79,14 +79,16 @@ impl MySqlFunctions {
         functions.push(Concat::new());
         functions.push(ConcatWs::new());
 
-        // GREATEST/LEAST and a ROUND with a runtime arity need a result type that follows the
-        // arguments, which upstream does not offer (`return_type_for`).
-        #[cfg(feature = "hook-functions")]
-        {
-            functions.push(Greatest::new());
-            functions.push(Least::new());
-            functions.push(Round::new_variadic());
-        }
+        // ROUND of anything else (strings, booleans, dates) rounds the value as DOUBLE.
+        functions.push(Round::new_for(LogicalType::Any));
+        functions.push(Round::new_with_decimals_for(
+            LogicalType::Any,
+            LogicalType::Integer,
+        ));
+
+        // GREATEST/LEAST: one variadic overload per result type; upstream picks the narrowest
+        // overload that every argument casts to (see `greatest_least`).
+        functions.extend(greatest_least::overloads());
 
         #[cfg(feature = "hook-identity")]
         {
@@ -1258,9 +1260,9 @@ impl ScalarFunctionImpl for Uuid {
     }
 }
 
-#[cfg(feature = "hook-functions")]
 mod greatest_least {
     use super::*;
+    use kite_sql::expression::TypeCast;
 
     /// Common comparison type of GREATEST/LEAST arguments, following MySQL 8:
     /// - a DATE/DATETIME/TIMESTAMP argument makes the comparison temporal: strings and numbers are
@@ -1562,80 +1564,108 @@ mod greatest_least {
         Ok(best.unwrap_or(DataValue::Null))
     }
 
-    macro_rules! extremum_function {
-        ($ty:ident, $name:literal, $greatest:literal, $doc:literal) => {
-            #[doc = $doc]
-            #[derive(Debug)]
-            pub struct $ty {
-                summary: FunctionSummary,
-            }
-
-            impl $ty {
-                pub fn new() -> Arc<Self> {
-                    Arc::new(Self {
-                        summary: FunctionSummary {
-                            name: $name.into(),
-                            arg_types: vec![TEXT, TEXT], // Placeholder; see `accepts_arity`
-                        },
-                    })
-                }
-            }
-
-            impl ScalarFunctionImpl for $ty {
-                fn eval(
-                    &self,
-                    args: &[ExprRef],
-                    arena: &(dyn MetaArena + '_),
-                    tuple: Option<&dyn Input>,
-                ) -> Result<DataValue, DatabaseError> {
-                    extremum($name, $greatest, args, arena, tuple)
-                }
-
-                fn return_type(&self) -> &LogicalType {
-                    &TEXT
-                }
-
-                fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
-                    common_type(arg_types)
-                }
-
-                fn summary(&self) -> &FunctionSummary {
-                    &self.summary
-                }
-
-                fn monotonicity(&self) -> Option<FuncMonotonicity> {
-                    None
-                }
-
-                fn accepts_any_args(&self) -> bool {
-                    true
-                }
-
-                fn accepts_arity(&self, n: usize) -> bool {
-                    n >= 2
-                }
-            }
-        };
+    /// `GREATEST(val1, val2, ...)` / `LEAST(val1, val2, ...)` for one result type.
+    ///
+    /// Upstream resolves a call to the narrowest overload that every argument implicitly casts
+    /// to and casts the arguments to its parameter types (KipData/KiteSQL#418, #423), so:
+    /// - all-numeric calls pick `(T, T, ...)` for the narrowest numeric `T` that fits every
+    ///   argument (`GREATEST(1, 5)` is INT, `GREATEST(i, d)` is DECIMAL);
+    /// - a DATE/DATETIME/TIMESTAMP/TIME first argument picks `(T, Any, ...)`: the remaining
+    ///   arguments arrive uncast, so strings and numbers are read as dates as in MySQL 8;
+    /// - anything else (strings, mixes of strings and numbers, booleans) falls back to
+    ///   `(Any, Any, ...)` returning VARCHAR, which compares as MySQL does on the uncast values.
+    ///
+    /// The extreme value is computed by [`extremum`] from the argument types the call sees and
+    /// then cast to the overload's result type. NULL if any argument is NULL; a literal NULL
+    /// argument is rewritten to a NULL result by the dialect, as a NULL-typed argument would
+    /// match several overloads equally well.
+    #[derive(Debug)]
+    pub struct Extremum {
+        summary: FunctionSummary,
+        result: LogicalType,
+        greatest: bool,
     }
 
-    extremum_function!(
-        Greatest,
-        "greatest",
-        true,
-        "`GREATEST(val1, val2, ...)`: the largest argument, compared in the common type of all \
-         arguments. NULL if any argument is NULL."
-    );
-    extremum_function!(
-        Least,
-        "least",
-        false,
-        "`LEAST(val1, val2, ...)`: the smallest argument, compared in the common type of all \
-         arguments. NULL if any argument is NULL."
-    );
+    impl Extremum {
+        pub fn new(greatest: bool, arg_types: Vec<LogicalType>, result: LogicalType) -> Arc<Self> {
+            Arc::new(Self {
+                summary: FunctionSummary {
+                    name: if greatest { "greatest" } else { "least" }.into(),
+                    arg_types,
+                    variadic: true,
+                },
+                result,
+                greatest,
+            })
+        }
+    }
+
+    /// Every GREATEST and LEAST overload.
+    pub(super) fn overloads() -> Vec<Arc<dyn ScalarFunctionImpl>> {
+        use LogicalType::*;
+        let mut functions: Vec<Arc<dyn ScalarFunctionImpl>> = Vec::new();
+        for greatest in [true, false] {
+            for ty in [
+                Tinyint,
+                UTinyint,
+                Smallint,
+                USmallint,
+                Integer,
+                UInteger,
+                Bigint,
+                UBigint,
+                Double,
+                Decimal(None, None),
+            ] {
+                functions.push(Extremum::new(greatest, vec![ty.clone(), ty.clone()], ty));
+            }
+            for ty in [Date, DateTime, TimeStamp(None, false), Time(None)] {
+                functions.push(Extremum::new(greatest, vec![ty.clone(), Any], ty));
+            }
+            functions.push(Extremum::new(greatest, vec![Any, Any], TEXT));
+        }
+        functions
+    }
+
+    impl ScalarFunctionImpl for Extremum {
+        fn eval(
+            &self,
+            args: &[ExprRef],
+            arena: &(dyn MetaArena + '_),
+            tuple: Option<&dyn Input>,
+        ) -> Result<DataValue, DatabaseError> {
+            let name = if self.greatest { "greatest" } else { "least" };
+            let value = extremum(name, self.greatest, args, arena, tuple)?;
+            if value.is_null() {
+                return Ok(value);
+            }
+            if self.result == TEXT {
+                // Keep MySQL's float formatting (`2.5`, not `2.5e0`).
+                return Ok(match value {
+                    DataValue::Float32(f) => DataValue::from(f.0.to_string()),
+                    DataValue::Float64(f) => DataValue::from(f.0.to_string()),
+                    DataValue::Utf8 { .. } => value,
+                    other => other.cast(&self.result)?,
+                });
+            }
+            value.cast(&self.result)
+        }
+
+        fn return_type(&self) -> &LogicalType {
+            &self.result
+        }
+
+        fn summary(&self) -> &FunctionSummary {
+            &self.summary
+        }
+
+        fn monotonicity(&self) -> Option<FuncMonotonicity> {
+            None
+        }
+    }
 }
 
-#[cfg(feature = "hook-functions")]
-pub use greatest_least::{Greatest, Least};
+pub use greatest_least::Extremum;
 
 /// `IFNULL(expr1, expr2)`: returns expr1 if not NULL, otherwise expr2.
 #[derive(Debug)]
@@ -1693,8 +1723,6 @@ impl ScalarFunctionImpl for Ifnull {
 #[derive(Debug)]
 pub struct Round {
     summary: FunctionSummary,
-    #[cfg(feature = "hook-functions")]
-    variadic: bool,
 }
 
 impl Round {
@@ -1709,8 +1737,6 @@ impl Round {
                 arg_types: vec![arg_type],
                 variadic: false,
             },
-            #[cfg(feature = "hook-functions")]
-            variadic: false,
         })
     }
 
@@ -1725,21 +1751,6 @@ impl Round {
                 arg_types: vec![arg_type, decimals],
                 variadic: false,
             },
-            #[cfg(feature = "hook-functions")]
-            variadic: false,
-        })
-    }
-
-    /// Runtime arity 1..=2 (fork hook).
-    #[cfg(feature = "hook-functions")]
-    pub fn new_variadic() -> Arc<Self> {
-        Arc::new(Self {
-            summary: FunctionSummary {
-                name: "round".into(),
-                arg_types: vec![LogicalType::Double],
-                variadic: false,
-            },
-            variadic: true,
         })
     }
 }
@@ -1844,6 +1855,12 @@ impl ScalarFunctionImpl for Round {
         if x.is_null() {
             return Ok(DataValue::Null);
         }
+        // The catch-all overload rounds whatever it gets as DOUBLE, its declared result type.
+        let x = if self.summary.arg_types.first() == Some(&LogicalType::Any) {
+            x.cast(&LogicalType::Double)?
+        } else {
+            x
+        };
         macro_rules! int {
             ($v:expr, $variant:ident) => {{
                 let rounded = round_integer(i128::from($v), d)?;
@@ -1877,23 +1894,9 @@ impl ScalarFunctionImpl for Round {
     }
 
     fn return_type(&self) -> &LogicalType {
-        self.summary
-            .arg_types
-            .first()
-            .unwrap_or(&LogicalType::Double)
-    }
-
-    #[cfg(feature = "hook-functions")]
-    fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
-        use LogicalType::*;
-        match arg_types.first() {
-            Some(Boolean) => Bigint,
-            Some(
-                t @ (Tinyint | UTinyint | Smallint | USmallint | Integer | UInteger | Bigint
-                | UBigint | Float | Double),
-            ) => t.clone(),
-            Some(Decimal(precision, _)) => Decimal(*precision, None),
-            _ => Double,
+        match self.summary.arg_types.first() {
+            Some(LogicalType::Any) | None => &LogicalType::Double,
+            Some(ty) => ty,
         }
     }
 
@@ -1903,20 +1906,6 @@ impl ScalarFunctionImpl for Round {
 
     fn monotonicity(&self) -> Option<FuncMonotonicity> {
         None
-    }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_any_args(&self) -> bool {
-        self.variadic
-    }
-
-    #[cfg(feature = "hook-functions")]
-    fn accepts_arity(&self, n: usize) -> bool {
-        if self.variadic {
-            (1..=2).contains(&n)
-        } else {
-            n == self.summary.arg_types.len()
-        }
     }
 }
 

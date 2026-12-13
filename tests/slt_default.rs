@@ -95,6 +95,9 @@ const DEFAULT_SLT: &[&str] = &[
     "tests/slt_mysql/cast_target_types.slt",
     "tests/slt_mysql/alter_table_add_column.slt",
     "tests/slt_mysql/greatest_least.slt",
+    "tests/slt_mysql/auto_increment.slt",
+    "tests/slt_mysql/isnull.slt",
+    "tests/slt_mysql/round.slt",
 ];
 
 #[test]

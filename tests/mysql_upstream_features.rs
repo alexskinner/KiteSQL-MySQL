@@ -115,7 +115,6 @@ fn trim_of_null_is_null() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "upstream joined UPDATE does not accept a qualified SET target (a.v = ...)"]
 fn joined_update_with_a_qualified_set_target() -> Result<(), DatabaseError> {
     let dir = TempDir::new().unwrap();
     let mut db = open(&dir)?;

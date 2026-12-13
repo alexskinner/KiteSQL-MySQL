@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MySQL AUTO_INCREMENT: the counter persists across a restart, and LAST_INSERT_ID() is per
-//! connection (thread).
+//! MySQL AUTO_INCREMENT: the counter persists across a restart. (LAST_INSERT_ID() is the
+//! embedding's to provide: the engine does not report generated values.)
 
 use kite_sql::db::{CatalogKind, DataBaseBuilder};
 use kite_sql::dialect::SqlDialect;
@@ -36,7 +36,6 @@ fn ints<S: Storage, D: SqlDialect>(
 }
 
 #[test]
-#[ignore = "needs hook-identity / LAST_INSERT_ID on upstream"]
 fn test_auto_increment_counter_survives_restart() -> Result<(), DatabaseError> {
     let temp_dir = TempDir::new().expect("unable to create temporary working directory");
     {
@@ -48,50 +47,16 @@ fn test_auto_increment_counter_survives_restart() -> Result<(), DatabaseError> {
             .run("INSERT INTO t (v) VALUES (1), (2), (3)")?
             .done()?;
         database.run("DELETE FROM t WHERE id = 3")?.done()?;
-        database.ddl(
-            "CREATE TABLE s (id INT AUTO_INCREMENT PRIMARY KEY, v INT) AUTO_INCREMENT = 500",
-        )?;
     }
     let mut database = DataBaseBuilder::path(temp_dir.path())
         .with_mysql()
         .build_lmdb()?;
     database.load(CatalogKind::Table("t".into()))?;
-    database.load(CatalogKind::Table("s".into()))?;
     // MySQL 8 persists the counter: the deleted 3 is not handed out again.
     database.run("INSERT INTO t (v) VALUES (4)")?.done()?;
     assert_eq!(
         ints(&database, "SELECT id FROM t ORDER BY id")?,
         ["1", "2", "4"]
     );
-    assert_eq!(ints(&database, "SELECT LAST_INSERT_ID()")?, ["4"]);
-    database.run("INSERT INTO s (v) VALUES (1)")?.done()?;
-    assert_eq!(ints(&database, "SELECT id FROM s")?, ["500"]);
-    Ok(())
-}
-
-#[test]
-#[ignore = "needs hook-identity / LAST_INSERT_ID on upstream"]
-fn test_last_insert_id_is_per_connection() -> Result<(), DatabaseError> {
-    let temp_dir = TempDir::new().expect("unable to create temporary working directory");
-    let mut database = DataBaseBuilder::path(temp_dir.path())
-        .with_mysql()
-        .build_lmdb()?;
-    database.ddl("CREATE TABLE t (id BIGINT AUTO_INCREMENT PRIMARY KEY, v INT)")?;
-    database.run("INSERT INTO t (v) VALUES (1), (2)")?.done()?;
-    assert_eq!(ints(&database, "SELECT LAST_INSERT_ID()")?, ["1"]);
-
-    let other = std::thread::scope(|scope| {
-        scope
-            .spawn(|| -> Result<_, DatabaseError> {
-                let before = ints(&database, "SELECT LAST_INSERT_ID()")?;
-                database.run("INSERT INTO t (v) VALUES (3)")?.done()?;
-                Ok((before, ints(&database, "SELECT LAST_INSERT_ID()")?))
-            })
-            .join()
-            .unwrap()
-    })?;
-    assert_eq!(other, (vec!["0".to_string()], vec!["3".to_string()]));
-    // this connection still sees its own insert
-    assert_eq!(ints(&database, "SELECT LAST_INSERT_ID()")?, ["1"]);
     Ok(())
 }

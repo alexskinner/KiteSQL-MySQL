@@ -90,12 +90,6 @@ impl MySqlFunctions {
         // overload that every argument casts to (see `greatest_least`).
         functions.extend(greatest_least::overloads());
 
-        #[cfg(feature = "hook-identity")]
-        {
-            functions.push(crate::auto_increment::LastInsertId::new(false));
-            functions.push(crate::auto_increment::LastInsertId::new(true));
-        }
-
         functions
     }
 }

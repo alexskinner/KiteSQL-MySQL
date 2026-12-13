@@ -445,7 +445,6 @@ fn round_function() -> Result<(), DatabaseError> {
 
 #[test]
 fn greatest_least_common_type() -> Result<(), DatabaseError> {
-    use ordered_float::OrderedFloat;
     use rust_decimal::Decimal;
     use std::str::FromStr;
 
@@ -453,12 +452,8 @@ fn greatest_least_common_type() -> Result<(), DatabaseError> {
     let mut db = database(&dir)?;
 
     let dec = |s: &str| DataValue::Decimal(Decimal::from_str(s).unwrap());
-    // literals with a decimal point are compared numerically, not as the first argument
-    // (they are DOUBLE until upstream lets a dialect type them as exact DECIMAL)
-    assert_eq!(
-        scalar(&db, "select least(12, 1.005, 2.5)")?,
-        DataValue::Float64(OrderedFloat(1.005))
-    );
+    // literals with a decimal point are exact DECIMALs and compared numerically, not as the first argument
+    assert_eq!(scalar(&db, "select least(12, 1.005, 2.5)")?, dec("1.005"));
     // any decimal widens to Decimal; exact comparison
     db.ddl("create table n (id int primary key, d decimal(10,3), i int)")?;
     db.run("insert into n values (1, 1.005, 12)")?.done()?;
@@ -637,7 +632,6 @@ fn round_return_type_follows_argument() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-numeric-typing on upstream (exact DECIMAL literals)"]
 fn round_literal_is_exact() -> Result<(), DatabaseError> {
     use ordered_float::OrderedFloat;
     use rust_decimal::Decimal;

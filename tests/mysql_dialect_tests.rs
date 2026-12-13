@@ -180,7 +180,7 @@ fn test_mysql_display_types() -> Result<(), DatabaseError> {
 }
 
 #[test]
-#[ignore = "needs hook-column-display on upstream"]
+#[ignore = "declared display types (bit(1), mediumtext) are not kept: the engine stores no per-column display type"]
 fn test_mysql_alter_display_types() -> Result<(), DatabaseError> {
     let temp_dir = TempDir::new().expect("unable to create temporary working directory");
     let storage = LmdbStorage::new(temp_dir.path())?;

@@ -47,8 +47,10 @@ use kite_sql::dialect::{ComputeTypes, SqlDialect};
 use kite_sql::errors::DatabaseError;
 use kite_sql::expression::agg::AggKind;
 use kite_sql::expression::BinaryOperator;
-use kite_sql::parser::generic::{DataTypeMapper, SqlParser};
+use kite_sql::parser::generic::SqlParser;
+use kite_sql::parser::DataTypeMapper;
 use kite_sql::types::value::DataValue;
+use kite_sql::types::visitor::TypeDisplayVisitor;
 use kite_sql::types::{CharLengthUnits, LogicalType};
 use sqlparser::ast::{
     visit_expressions_mut, BinaryOperator as SqlBinaryOperator, CastKind, ColumnOption,
@@ -169,16 +171,21 @@ fn mysql_arithmetic_type(
 
 /// Largest number of significant digits a DECIMAL value holds here (rust_decimal's 96-bit
 /// mantissa); MySQL's DECIMAL goes to 65.
-#[allow(dead_code)]
 const DECIMAL_VALUE_DIGITS: usize = 28;
 
 /// A MySQL numeric literal: with a decimal point and no exponent it is an exact DECIMAL whose
 /// precision and scale are its digits (`0.1`, `00012.340` is DECIMAL(5,3) 12.340); an integer
 /// beyond BIGINT is BIGINT UNSIGNED up to 18446744073709551615 and DECIMAL above that.
 /// Exponent literals (`1e2`) stay DOUBLE, as do numbers with more digits than a DECIMAL value
-/// holds here. `None` leaves the literal to the engine. Kept for unit tests / future hooks.
-#[allow(dead_code)]
-fn mysql_number_literal(text: &str) -> Option<Result<(DataValue, LogicalType), DatabaseError>> {
+/// holds here. `None` leaves the literal to the engine.
+fn mysql_number_literal(text: &str) -> Option<Result<DataValue, DatabaseError>> {
+    mysql_number_literal_typed(text).map(|r| r.map(|(value, _)| value))
+}
+
+/// [`mysql_number_literal`] with the DECIMAL precision and scale MySQL gives the literal.
+fn mysql_number_literal_typed(
+    text: &str,
+) -> Option<Result<(DataValue, LogicalType), DatabaseError>> {
     use std::str::FromStr;
 
     if text.contains(['e', 'E']) {
@@ -281,25 +288,6 @@ fn mysql_comparison_type(left: &LogicalType, right: &LogicalType) -> Option<Logi
     None
 }
 
-/// Display name for a MySQL column type when upstream gains column-display hooks.
-#[cfg(feature = "hook-column-display")]
-fn mysql_column_display(data_type: &DataType) -> Option<String> {
-    match data_type {
-        DataType::Bit(Some(1)) => Some("bit(1)".to_string()),
-        DataType::Bit(Some(size)) => Some(format!("bit({size})")),
-        DataType::TinyText => Some("tinytext".to_string()),
-        DataType::MediumText => Some("mediumtext".to_string()),
-        DataType::LongText => Some("longtext".to_string()),
-        DataType::Custom(name, _) if name.0.len() == 1 => match &name.0[0] {
-            ObjectNamePart::Identifier(ident) if ident.value.eq_ignore_ascii_case("serial") => {
-                Some("serial".to_string())
-            }
-            _ => Some(data_type.to_string().to_lowercase()),
-        },
-        _ => Some(data_type.to_string().to_lowercase()),
-    }
-}
-
 /// MySQL dialect implementation for KiteSQL.
 #[derive(Debug)]
 pub struct MySqlDialect {
@@ -315,12 +303,9 @@ impl MySqlDialect {
 
     /// Rewrites one sqlparser statement in place (DIV association, LIKE, BINARY, etc.).
     fn rewrite_statement(&self, stmt: &mut Statement) -> Result<(), DatabaseError> {
-        #[cfg(feature = "hook-identity")]
         if let Statement::CreateTable(create) = stmt {
             auto_increment::rewrite_create_table(create)?;
         }
-        #[cfg(not(feature = "hook-identity"))]
-        strip_auto_increment(stmt);
 
         let _ = visit_expressions_mut(stmt, |expr| {
             associate_integer_divide(expr);
@@ -341,6 +326,7 @@ impl MySqlDialect {
         }
         let _ = visit_expressions_mut(stmt, |expr| {
             rewrite_integer_arithmetic(expr);
+            nullif_zero_divisor(expr);
             if let Err(e) = rewrite_like(expr) {
                 err = Some(e);
                 return ControlFlow::Break(());
@@ -386,7 +372,7 @@ impl Default for MySqlDialect {
     }
 }
 
-impl DataTypeMapper for MySqlDialect {
+impl DataTypeMapper<DataType> for MySqlDialect {
     fn map_data_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
         match data_type {
             DataType::Binary(None) => Some(Ok(LogicalType::Varbinary(None))),
@@ -451,6 +437,23 @@ impl SqlDialect for MySqlDialect {
         mysql_comparison_type(left, right)
     }
 
+    /// Inserting 0 into an `AUTO_INCREMENT` column generates the next value, as in MySQL without
+    /// `NO_AUTO_VALUE_ON_ZERO`.
+    fn identity_zero_generates(&self) -> bool {
+        true
+    }
+
+    /// A number with a decimal point and no exponent is an exact DECIMAL (`1.005` rounds as
+    /// 1.005, not as the nearest DOUBLE); an integer too large for BIGINT is BIGINT UNSIGNED or
+    /// DECIMAL. Everything else (exponents, ordinary integers) is read the built-in way.
+    fn number_literal(&self, text: &str) -> Option<Result<DataValue, DatabaseError>> {
+        mysql_number_literal(text)
+    }
+
+    fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        &MySqlTypeNames
+    }
+
     fn boolean_text(&self, value: bool) -> Option<&'static str> {
         Some(if value { "1" } else { "0" })
     }
@@ -512,31 +515,119 @@ fn arithmetic_types(op: &BinaryOperator, left: &LogicalType, right: &LogicalType
     }
 }
 
-/// Removes `AUTO_INCREMENT` column and table options so CREATE TABLE lowers without identity.
-#[cfg(not(feature = "hook-identity"))]
-fn strip_auto_increment(stmt: &mut Statement) {
-    let Statement::CreateTable(create) = stmt else {
-        return;
-    };
-    for column in &mut create.columns {
-        column.options.retain(|option| {
-            !matches!(
-                &option.option,
-                ColumnOption::DialectSpecific(tokens)
-                    if tokens.len() == 1 && tokens[0].to_string().eq_ignore_ascii_case("AUTO_INCREMENT")
-            )
-        });
+/// The names `DESCRIBE` and `EXPLAIN` show for each type, as MySQL spells them.
+#[derive(Debug)]
+struct MySqlTypeNames;
+
+impl TypeDisplayVisitor for MySqlTypeNames {
+    fn visit_null(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("null")
     }
-    match &mut create.table_options {
-        CreateTableOptions::Plain(options) | CreateTableOptions::With(options) => {
-            options.retain(|option| {
-                !matches!(
-                    option,
-                    SqlOption::KeyValue { key, .. } if key.value.eq_ignore_ascii_case("AUTO_INCREMENT")
-                )
-            });
+    fn visit_boolean(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tinyint(1)")
+    }
+    fn visit_tinyint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tinyint")
+    }
+    fn visit_utinyint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tinyint unsigned")
+    }
+    fn visit_smallint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("smallint")
+    }
+    fn visit_usmallint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("smallint unsigned")
+    }
+    fn visit_integer(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("int")
+    }
+    fn visit_uinteger(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("int unsigned")
+    }
+    fn visit_bigint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("bigint")
+    }
+    fn visit_ubigint(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("bigint unsigned")
+    }
+    fn visit_float(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("float")
+    }
+    fn visit_double(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("double")
+    }
+    fn visit_char(
+        &self,
+        len: u32,
+        _unit: CharLengthUnits,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        write!(f, "char({len})")
+    }
+    /// An unbounded VARCHAR is how KiteSQL stores TEXT.
+    fn visit_varchar(
+        &self,
+        len: Option<u32>,
+        _unit: CharLengthUnits,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match len {
+            Some(len) => write!(f, "varchar({len})"),
+            None => f.write_str("text"),
         }
-        _ => {}
+    }
+    fn visit_varbinary(
+        &self,
+        len: Option<u32>,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match len {
+            Some(len) => write!(f, "varbinary({len})"),
+            None => f.write_str("blob"),
+        }
+    }
+    fn visit_date(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("date")
+    }
+    fn visit_datetime(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("datetime")
+    }
+    fn visit_time(
+        &self,
+        precision: Option<u64>,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match precision {
+            Some(p) if p > 0 => write!(f, "time({p})"),
+            _ => f.write_str("time"),
+        }
+    }
+    fn visit_timestamp(
+        &self,
+        precision: Option<u64>,
+        _zone: bool,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match precision {
+            Some(p) if p > 0 => write!(f, "timestamp({p})"),
+            _ => f.write_str("timestamp"),
+        }
+    }
+    fn visit_decimal(
+        &self,
+        precision: Option<u8>,
+        scale: Option<u8>,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        write!(
+            f,
+            "decimal({},{})",
+            precision.unwrap_or(10),
+            scale.unwrap_or(0)
+        )
+    }
+    fn visit_any(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any")
     }
 }
 
@@ -769,6 +860,57 @@ fn rewrite_integer_arithmetic(expr: &mut Expr) {
         }
         _ => {}
     }
+}
+
+/// MySQL's `/` returns NULL for a zero divisor (`a / 0` is NULL, with a warning), where KiteSQL
+/// raises a division-by-zero error. `a / b` becomes `a / NULLIF(b, 0)` in this dialect only; a
+/// non-zero number literal as divisor cannot be zero and is left alone. `DIV` and `MOD` / `%`
+/// already return NULL for a zero divisor.
+fn nullif_zero_divisor(expr: &mut Expr) {
+    use sqlparser::ast::{Function, FunctionArgumentList, Ident};
+
+    let Expr::BinaryOp {
+        op: SqlBinaryOperator::Divide,
+        right,
+        ..
+    } = expr
+    else {
+        return;
+    };
+    fn nonzero_literal(expr: &Expr) -> bool {
+        match expr {
+            Expr::Nested(inner) => nonzero_literal(inner),
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Minus | sqlparser::ast::UnaryOperator::Plus,
+                expr,
+            } => nonzero_literal(expr),
+            Expr::Value(v) => matches!(&v.value, Value::Number(n, _)
+                if n.parse::<f64>().is_ok_and(|n| n != 0.0)),
+            _ => false,
+        }
+    }
+    if nonzero_literal(right) {
+        return;
+    }
+    let divisor = std::mem::replace(right.as_mut(), Expr::value(Value::Null));
+    let arg = |e: Expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(e));
+    **right = Expr::Function(Function {
+        name: ObjectName::from(vec![Ident::new("NULLIF")]),
+        uses_odbc_syntax: false,
+        parameters: FunctionArguments::None,
+        args: FunctionArguments::List(FunctionArgumentList {
+            duplicate_treatment: None,
+            args: vec![
+                arg(divisor),
+                arg(Expr::value(Value::Number("0".to_string(), false))),
+            ],
+            clauses: vec![],
+        }),
+        filter: None,
+        null_treatment: None,
+        over: None,
+        within_group: vec![],
+    });
 }
 
 /// MySQL `LIKE`: backslash is the default escape; case-insensitive LIKE becomes
@@ -1271,7 +1413,8 @@ pub async fn install_mysql_functions<S: kite_sql::storage::Storage, D: SqlDialec
     db: &mut kite_sql::db::Database<S, D>,
 ) -> Result<(), DatabaseError> {
     for function in MySqlFunctions::scalar_functions() {
-        db.load(kite_sql::db::CatalogKind::ScalarFunction(function)).await?;
+        db.load(kite_sql::db::CatalogKind::ScalarFunction(function))
+            .await?;
     }
     Ok(())
 }
@@ -1349,7 +1492,7 @@ mod tests {
 
     #[test]
     fn number_literals_follow_mysql() {
-        let literal = |text: &str| mysql_number_literal(text).map(|r| r.unwrap());
+        let literal = |text: &str| mysql_number_literal_typed(text).map(|r| r.unwrap());
         let decimal = |v: &str, p, s| {
             Some((
                 DataValue::Decimal(v.parse().unwrap()),

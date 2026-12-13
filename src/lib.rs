@@ -1254,11 +1254,24 @@ impl<D: SqlDialect> MySqlBuilderExt for kite_sql::db::DataBaseBuilder<D> {
 }
 
 /// Loads MySQL scalar functions into `db` via [`CatalogKind::ScalarFunction`].
+#[cfg(not(feature = "async"))]
 pub fn install_mysql_functions<S: kite_sql::storage::Storage, D: SqlDialect>(
     db: &mut kite_sql::db::Database<S, D>,
 ) -> Result<(), DatabaseError> {
     for function in MySqlFunctions::scalar_functions() {
         db.load(kite_sql::db::CatalogKind::ScalarFunction(function))?;
+    }
+    Ok(())
+}
+
+/// Loads MySQL scalar functions into `db` via [`CatalogKind::ScalarFunction`] (the `async` feature
+/// builds against KiteSQL's async storage API, where `Database::load` is a future).
+#[cfg(feature = "async")]
+pub async fn install_mysql_functions<S: kite_sql::storage::Storage, D: SqlDialect>(
+    db: &mut kite_sql::db::Database<S, D>,
+) -> Result<(), DatabaseError> {
+    for function in MySqlFunctions::scalar_functions() {
+        db.load(kite_sql::db::CatalogKind::ScalarFunction(function)).await?;
     }
     Ok(())
 }

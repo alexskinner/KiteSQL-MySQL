@@ -19,6 +19,8 @@ categories = ["development-tools", "database"]
 # upstream APIs; enabling them against current main will not compile until those
 # hooks land (see README "Upstream status").
 default = []
+# Build against KipData/KiteSQL with its async storage API (SlateDB); turns install_mysql_functions into an async fn.
+async = ["kite_sql/async"]
 hook-functions = []
 hook-collation = []
 hook-numeric-typing = []

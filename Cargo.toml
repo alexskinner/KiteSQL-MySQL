@@ -15,7 +15,8 @@ categories = ["development-tools", "database"]
 # upstream already exposes (SqlDialect::parse, comparison_type, boolean_text,
 # begin_commits_active_transaction, nulls_first, arithmetic and aggregate result types,
 # DataTypeMapper, SqlParser::with_set_autocommit, prefix indexes, function lookup by
-# implicit cast with Any and variadic parameters, user-defined aggregates). Optional hook-* features keep MySQL behaviour that still needs
+# implicit cast with Any and variadic parameters, user-defined aggregates,
+# foreign_key_creates_index). Optional hook-* features keep MySQL behaviour that still needs
 # upstream APIs; enabling them against current main will not compile until those
 # hooks land (see README "Upstream status").
 default = []
@@ -28,8 +29,8 @@ hook-upsert = []
 
 [dependencies]
 # Pinned to KipData/KiteSQL main (pluggable SqlDialect / DynDialect, dialect-owned
-# parsing, comparison coercion, session autocommit, prefix indexes).
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "bb1fcb85388e06940cb5bffa18b9ac26869dd64c", default-features = false, features = ["parser", "decimal"] }
+# parsing, comparison coercion, session autocommit, prefix indexes, foreign keys).
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "0b16ee7df0da5679ce82d4752fa58b6157f05657", default-features = false, features = ["parser", "decimal"] }
 sqlparser = { version = "0.61", default-features = false, features = ["std", "visitor"] }
 ordered-float = "4.6"
 uuid = { version = "1.10", features = ["v4"] }
@@ -37,7 +38,7 @@ rust_decimal = { version = "1", default-features = false, features = ["std"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "bb1fcb85388e06940cb5bffa18b9ac26869dd64c", default-features = false, features = ["time", "macros", "parser", "lmdb", "spill", "decimal", "orm", "copy"] }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "0b16ee7df0da5679ce82d4752fa58b6157f05657", default-features = false, features = ["time", "macros", "parser", "lmdb", "spill", "decimal", "orm", "copy"] }
 tempfile = "3.10"
 sqllogictest = "0.29.1"
 glob = "0.3"

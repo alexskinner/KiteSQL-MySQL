@@ -14,7 +14,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "bb1fcb85388e06940cb5bffa18b9ac26869dd64c" }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "0b16ee7df0da5679ce82d4752fa58b6157f05657" }
 kite_sql_mysql = { git = "https://github.com/alexskinner/KiteSQL-MySQL" }
 ```
 
@@ -54,11 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upstream status
 
-Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`bb1fcb8`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
+Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`0b16ee7`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
-| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, identity columns with `identity_zero_generates`, exact DECIMAL literals via `number_literal`, the `TypeDisplayVisitor` (DESCRIBE type names), qualified `SET` targets in joined `UPDATE`, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437), [#433](https://github.com/KipData/KiteSQL/pull/433), [#440](https://github.com/KipData/KiteSQL/pull/440), [#442](https://github.com/KipData/KiteSQL/pull/442), [#443](https://github.com/KipData/KiteSQL/pull/443), [#444](https://github.com/KipData/KiteSQL/pull/444) |
+| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, identity columns with `identity_zero_generates`, exact DECIMAL literals via `number_literal`, the `TypeDisplayVisitor` (DESCRIBE type names), qualified `SET` targets in joined `UPDATE`, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction`, foreign keys that create the child index via `foreign_key_creates_index` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437), [#433](https://github.com/KipData/KiteSQL/pull/433), [#440](https://github.com/KipData/KiteSQL/pull/440), [#442](https://github.com/KipData/KiteSQL/pull/442), [#443](https://github.com/KipData/KiteSQL/pull/443), [#444](https://github.com/KipData/KiteSQL/pull/444), [#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#454](https://github.com/KipData/KiteSQL/pull/454), [#456](https://github.com/KipData/KiteSQL/pull/456), [#457](https://github.com/KipData/KiteSQL/pull/457) |
 | `hook-functions` | Fork-only trait methods (`accepts_any_args`, `return_type_for`) kept for the fork build; nothing in the default build needs it any more | none: `GREATEST`/`LEAST` and `ROUND` over any type now use variadic and `Any` overloads ([#423](https://github.com/KipData/KiteSQL/pull/423)) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks ([#432](https://github.com/KipData/KiteSQL/pull/432) was closed unmerged; the engine reports no warnings) |
@@ -133,6 +133,17 @@ Default build registers implementations through `Database::load` (for example `R
 ### NULL Ordering (default)
 
 Results order NULLs as MySQL does: NULLs first when ascending, NULLs last when descending, through the dialect's `nulls_first` setting ([#427](https://github.com/KipData/KiteSQL/pull/427)).
+
+### Foreign Keys (default)
+
+KiteSQL foreign keys ([#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#456](https://github.com/KipData/KiteSQL/pull/456)) run under the MySQL dialect. MySQL/InnoDB creates the index a foreign key needs on the child when no index of the child is led by its columns, so this dialect returns `true` from `foreign_key_creates_index` ([#454](https://github.com/KipData/KiteSQL/pull/454)):
+
+- `CREATE TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p(id))` creates `pid_index`
+- `FOREIGN KEY fk_idx (pid) REFERENCES p(id)` names the created index `fk_idx`
+- An existing index led by the foreign key columns is used instead; `ALTER TABLE ADD FOREIGN KEY` fills a newly created index with the rows already in the table
+- Dropping the foreign key keeps the index; the index cannot be dropped while the foreign key needs it
+
+`ON DELETE CASCADE` is supported; other referential actions wait on upstream.
 
 ### Warning Codes (`hook-diagnostics`)
 

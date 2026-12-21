@@ -443,6 +443,12 @@ impl SqlDialect for MySqlDialect {
         true
     }
 
+    /// InnoDB creates the index a foreign key needs on the child when no index of the child is
+    /// led by its columns (KipData/KiteSQL#454).
+    fn foreign_key_creates_index(&self) -> bool {
+        true
+    }
+
     /// A number with a decimal point and no exponent is an exact DECIMAL (`1.005` rounds as
     /// 1.005, not as the nearest DOUBLE); an integer too large for BIGINT is BIGINT UNSIGNED or
     /// DECIMAL. Everything else (exponents, ordinary integers) is read the built-in way.

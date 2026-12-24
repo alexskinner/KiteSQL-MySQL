@@ -143,7 +143,7 @@ KiteSQL foreign keys ([#450](https://github.com/KipData/KiteSQL/pull/450), [#453
 - An existing index led by the foreign key columns is used instead; `ALTER TABLE ADD FOREIGN KEY` fills a newly created index with the rows already in the table
 - Dropping the foreign key keeps the index; the index cannot be dropped while the foreign key needs it
 
-`ON DELETE CASCADE` is supported; other referential actions wait on upstream.
+`ON DELETE CASCADE` is supported; other `ON DELETE` actions wait on upstream. At this pin, `ON UPDATE` accepts only `RESTRICT` / `NO ACTION` (see Limitations); `ON UPDATE CASCADE` is being proposed upstream.
 
 ### Warning Codes (`hook-diagnostics`)
 
@@ -160,6 +160,7 @@ Not yet modeled, or gated on upstream hooks:
 - `ON DUPLICATE KEY UPDATE` (`hook-upsert`)
 - Declared display types (`bit(1)`, `mediumtext`) in `DESCRIBE`
 - Statement undo log (draft #431)
+- `ON UPDATE CASCADE`, `SET NULL`, and `SET DEFAULT`: `CREATE TABLE` fails with "foreign key ON UPDATE actions other than RESTRICT and NO ACTION". MySQL/InnoDB accepts CASCADE and SET NULL; InnoDB rejects SET DEFAULT. CASCADE is being proposed upstream; SET NULL and SET DEFAULT are not.
 
 ## See Also
 

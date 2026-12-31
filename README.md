@@ -14,7 +14,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "0b16ee7df0da5679ce82d4752fa58b6157f05657" }
+kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "5f6e42eeedb01fa53c7402e34ced657e450e3ffb" }
 kite_sql_mysql = { git = "https://github.com/alexskinner/KiteSQL-MySQL" }
 ```
 
@@ -54,11 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upstream status
 
-Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`0b16ee7`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
+Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`5f6e42ee`). The **default** feature set uses only hooks that already exist upstream and is what CI builds and tests.
 
 | Cargo feature | MySQL behaviour | Upstream hook / issue |
 | --- | --- | --- |
-| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, identity columns with `identity_zero_generates`, exact DECIMAL literals via `number_literal`, the `TypeDisplayVisitor` (DESCRIBE type names), qualified `SET` targets in joined `UPDATE`, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction`, foreign keys that create the child index via `foreign_key_creates_index` | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437), [#433](https://github.com/KipData/KiteSQL/pull/433), [#440](https://github.com/KipData/KiteSQL/pull/440), [#442](https://github.com/KipData/KiteSQL/pull/442), [#443](https://github.com/KipData/KiteSQL/pull/443), [#444](https://github.com/KipData/KiteSQL/pull/444), [#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#454](https://github.com/KipData/KiteSQL/pull/454), [#456](https://github.com/KipData/KiteSQL/pull/456), [#457](https://github.com/KipData/KiteSQL/pull/457) |
+| *(default)* | `SqlDialect::parse` with sqlparser MySQL + rewrite, `DataTypeMapper`, `comparison_type`, `boolean_text`, `begin_commits_active_transaction`, `SqlParser::with_set_autocommit`, prefix indexes, `nulls_first`, arithmetic and AVG result types, identity columns with `identity_zero_generates`, exact DECIMAL literals via `number_literal`, the `TypeDisplayVisitor` (DESCRIBE type names), qualified `SET` targets in joined `UPDATE`, scalar functions via `Database::load` (implicit-cast resolution, `Any` and variadic parameters), user-defined aggregates via `CatalogKind::AggFunction`, foreign keys that create the child index via `foreign_key_creates_index`, `ON DELETE` / `ON UPDATE` CASCADE, SET NULL and SET DEFAULT | [#404](https://github.com/KipData/KiteSQL/pull/404), [#406](https://github.com/KipData/KiteSQL/pull/406), [#407](https://github.com/KipData/KiteSQL/pull/407), [#409](https://github.com/KipData/KiteSQL/pull/409), [#410](https://github.com/KipData/KiteSQL/pull/410), [#437](https://github.com/KipData/KiteSQL/pull/437), [#433](https://github.com/KipData/KiteSQL/pull/433), [#440](https://github.com/KipData/KiteSQL/pull/440), [#442](https://github.com/KipData/KiteSQL/pull/442), [#443](https://github.com/KipData/KiteSQL/pull/443), [#444](https://github.com/KipData/KiteSQL/pull/444), [#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#454](https://github.com/KipData/KiteSQL/pull/454), [#456](https://github.com/KipData/KiteSQL/pull/456), [#457](https://github.com/KipData/KiteSQL/pull/457), [#459](https://github.com/KipData/KiteSQL/pull/459), [#462](https://github.com/KipData/KiteSQL/pull/462), [#464](https://github.com/KipData/KiteSQL/pull/464) |
 | `hook-functions` | Fork-only trait methods (`accepts_any_args`, `return_type_for`) kept for the fork build; nothing in the default build needs it any more | none: `GREATEST`/`LEAST` and `ROUND` over any type now use variadic and `Any` overloads ([#423](https://github.com/KipData/KiteSQL/pull/423)) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks ([#432](https://github.com/KipData/KiteSQL/pull/432) was closed unmerged; the engine reports no warnings) |
@@ -136,14 +136,14 @@ Results order NULLs as MySQL does: NULLs first when ascending, NULLs last when d
 
 ### Foreign Keys (default)
 
-KiteSQL foreign keys ([#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#456](https://github.com/KipData/KiteSQL/pull/456)) run under the MySQL dialect. MySQL/InnoDB creates the index a foreign key needs on the child when no index of the child is led by its columns, so this dialect returns `true` from `foreign_key_creates_index` ([#454](https://github.com/KipData/KiteSQL/pull/454)):
+KiteSQL foreign keys ([#450](https://github.com/KipData/KiteSQL/pull/450), [#453](https://github.com/KipData/KiteSQL/pull/453), [#456](https://github.com/KipData/KiteSQL/pull/456), [#459](https://github.com/KipData/KiteSQL/pull/459), [#464](https://github.com/KipData/KiteSQL/pull/464)) run under the MySQL dialect. MySQL/InnoDB creates the index a foreign key needs on the child when no index of the child is led by its columns, so this dialect returns `true` from `foreign_key_creates_index` ([#454](https://github.com/KipData/KiteSQL/pull/454)):
 
 - `CREATE TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p(id))` creates `pid_index`
 - `FOREIGN KEY fk_idx (pid) REFERENCES p(id)` names the created index `fk_idx`
 - An existing index led by the foreign key columns is used instead; `ALTER TABLE ADD FOREIGN KEY` fills a newly created index with the rows already in the table
 - Dropping the foreign key keeps the index; the index cannot be dropped while the foreign key needs it
 
-`ON DELETE CASCADE` is supported; other `ON DELETE` actions wait on upstream. At this pin, `ON UPDATE` accepts only `RESTRICT` / `NO ACTION` (see Limitations); `ON UPDATE CASCADE` is being proposed upstream.
+`ON DELETE` and `ON UPDATE` support `RESTRICT` / `NO ACTION` (default), `CASCADE`, `SET NULL` and `SET DEFAULT`. Self-referencing `ON UPDATE CASCADE` works between distinct rows (tree tables such as pages and asset folders). An `ON UPDATE` action cannot change a child primary key column; self-referencing `ON UPDATE SET NULL` / `SET DEFAULT` are rejected; `REPLACE` treats `ON UPDATE` actions as `RESTRICT`. KiteSQL accepts `ON UPDATE SET DEFAULT` where InnoDB rejects it.
 
 ### Warning Codes (`hook-diagnostics`)
 
@@ -160,7 +160,9 @@ Not yet modeled, or gated on upstream hooks:
 - `ON DUPLICATE KEY UPDATE` (`hook-upsert`)
 - Declared display types (`bit(1)`, `mediumtext`) in `DESCRIBE`
 - Statement undo log (draft #431)
-- `ON UPDATE CASCADE`, `SET NULL`, and `SET DEFAULT`: `CREATE TABLE` fails with "foreign key ON UPDATE actions other than RESTRICT and NO ACTION". MySQL/InnoDB accepts CASCADE and SET NULL; InnoDB rejects SET DEFAULT. CASCADE is being proposed upstream; SET NULL and SET DEFAULT are not.
+- `ON UPDATE` cannot change a child primary key column (including `CASCADE`); self-referencing `ON UPDATE SET NULL` / `SET DEFAULT` are unsupported; `REPLACE` treats `ON UPDATE` actions as `RESTRICT`
+- `MATCH FULL` / `PARTIAL` and `DEFERRABLE` foreign keys
+- Failed write statements abort the open transaction ([#462](https://github.com/KipData/KiteSQL/pull/462)): after a failed `INSERT` / `UPDATE` / `DELETE` / `COPY FROM` inside `BEGIN`, further statements and `COMMIT` return `DatabaseError::TransactionAborted` until `ROLLBACK`. MySQL normally keeps the transaction open after a failed statement; callers that expect MySQL's behaviour must `ROLLBACK` (or start a new session transaction) before continuing
 
 ## See Also
 

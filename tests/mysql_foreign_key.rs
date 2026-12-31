@@ -13,11 +13,13 @@
 // limitations under the License.
 
 //! MySQL foreign keys create the child index (KipData/KiteSQL#454) through
-//! `SqlDialect::foreign_key_creates_index`.
+//! `SqlDialect::foreign_key_creates_index`, and run ON UPDATE / ON DELETE
+//! actions (KipData/KiteSQL#456, #459, #464).
 
 use kite_sql::db::{DataBaseBuilder, Database};
 use kite_sql::errors::DatabaseError;
 use kite_sql::storage::lmdb::LmdbStorage;
+use kite_sql::types::value::DataValue;
 use kite_sql_mysql::{MySqlBuilderExt, MySqlDialect};
 use tempfile::TempDir;
 
@@ -33,6 +35,16 @@ fn needs_it(result: Result<(), DatabaseError>, foreign_key: &str) {
         error.contains(&format!("foreign key `{foreign_key}` needs it")),
         "{error}"
     );
+}
+
+fn select_rows(db: &mut MyDb, sql: &str) -> Result<Vec<Vec<DataValue>>, DatabaseError> {
+    let mut result = db.run(sql)?;
+    let mut rows = Vec::new();
+    while let Some(values) = result.next_tuple(|_, row| row.take_values())? {
+        rows.push(values);
+    }
+    result.done()?;
+    Ok(rows)
 }
 
 #[test]
@@ -111,15 +123,172 @@ fn foreign_key_enforces_parent_and_cascades_delete() -> Result<(), DatabaseError
     assert!(db.run("INSERT INTO child VALUES (30, 3)")?.done().is_err());
 
     db.run("DELETE FROM parent WHERE id = 1")?.done()?;
-    let mut result = db.run("SELECT id FROM child ORDER BY id")?;
-    let mut ids = Vec::new();
-    while let Some(id) = result.next_tuple(|_, row| row.take_values())? {
-        ids.push(id);
-    }
-    result.done()?;
     assert_eq!(
-        ids,
-        vec![vec![kite_sql::types::value::DataValue::Int32(20)]]
+        select_rows(&mut db, "SELECT id FROM child ORDER BY id")?,
+        vec![vec![DataValue::Int32(20)]]
+    );
+    Ok(())
+}
+
+#[test]
+fn foreign_key_on_update_cascade_set_null_and_set_default() -> Result<(), DatabaseError> {
+    let dir = TempDir::new().unwrap();
+    let mut db = open(&dir)?;
+
+    db.ddl("CREATE TABLE depts (id INT PRIMARY KEY, code INT UNIQUE)")?;
+    db.ddl(
+        "CREATE TABLE emps (
+            id INT PRIMARY KEY,
+            dept_code INT UNIQUE REFERENCES depts(code) ON UPDATE CASCADE ON DELETE SET NULL
+        )",
+    )?;
+    db.ddl(
+        "CREATE TABLE desks (
+            id INT PRIMARY KEY,
+            emp_code INT DEFAULT 9 REFERENCES emps(dept_code) ON UPDATE SET DEFAULT
+        )",
+    )?;
+    db.ddl(
+        "CREATE TABLE badges (
+            id INT PRIMARY KEY,
+            dept_code INT REFERENCES depts(code) ON UPDATE SET NULL,
+            emp_code INT REFERENCES emps(dept_code)
+        )",
+    )?;
+
+    db.run("INSERT INTO depts VALUES (1, 1), (2, 2), (3, 3), (9, 9)")?
+        .done()?;
+    db.run("INSERT INTO emps VALUES (1, 1), (2, 2), (3, 3), (9, 9)")?
+        .done()?;
+    db.run("INSERT INTO desks VALUES (1, 1), (2, 2), (3, 3)")?
+        .done()?;
+    db.run("INSERT INTO badges VALUES (1, 1, NULL), (2, NULL, 3)")?
+        .done()?;
+
+    // A RESTRICT child stops the cascade.
+    assert!(matches!(
+        db.run("UPDATE depts SET code = 4 WHERE id = 3")?.done(),
+        Err(DatabaseError::ForeignKeyViolation(name)) if name == "badges_fk_2"
+    ));
+
+    db.run("UPDATE depts SET code = code - 1 WHERE id < 3")?
+        .done()?;
+    db.run("DELETE FROM badges WHERE id = 2")?.done()?;
+    db.run("DELETE FROM depts WHERE id = 3")?.done()?;
+
+    assert_eq!(
+        select_rows(&mut db, "SELECT id, dept_code FROM emps ORDER BY id")?,
+        vec![
+            vec![DataValue::Int32(1), DataValue::Int32(0)],
+            vec![DataValue::Int32(2), DataValue::Int32(1)],
+            vec![DataValue::Int32(3), DataValue::Null],
+            vec![DataValue::Int32(9), DataValue::Int32(9)],
+        ]
+    );
+    assert_eq!(
+        select_rows(&mut db, "SELECT id, emp_code FROM desks ORDER BY id")?,
+        vec![
+            vec![DataValue::Int32(1), DataValue::Int32(9)],
+            vec![DataValue::Int32(2), DataValue::Int32(9)],
+            vec![DataValue::Int32(3), DataValue::Int32(9)],
+        ]
+    );
+    assert_eq!(
+        select_rows(
+            &mut db,
+            "SELECT id, dept_code, emp_code FROM badges ORDER BY id"
+        )?,
+        vec![vec![DataValue::Int32(1), DataValue::Null, DataValue::Null]]
+    );
+    Ok(())
+}
+
+#[test]
+fn foreign_key_self_referencing_on_update_cascade() -> Result<(), DatabaseError> {
+    let dir = TempDir::new().unwrap();
+    let mut db = open(&dir)?;
+
+    // Tree tables (pages, asset folders): a parent key change cascades to children.
+    db.ddl(
+        "CREATE TABLE pages (
+            id INT PRIMARY KEY,
+            parent_id INT REFERENCES pages(id) ON UPDATE CASCADE ON DELETE SET NULL
+        )",
+    )?;
+    db.run("INSERT INTO pages VALUES (1, NULL), (2, 1), (3, 2), (4, 2)")?
+        .done()?;
+
+    db.run("UPDATE pages SET id = 10 WHERE id = 1")?.done()?;
+    assert_eq!(
+        select_rows(&mut db, "SELECT id, parent_id FROM pages ORDER BY id")?,
+        vec![
+            vec![DataValue::Int32(2), DataValue::Int32(10)],
+            vec![DataValue::Int32(3), DataValue::Int32(2)],
+            vec![DataValue::Int32(4), DataValue::Int32(2)],
+            vec![DataValue::Int32(10), DataValue::Null],
+        ]
+    );
+
+    // A row that references itself cannot change only its key; both columns must move.
+    db.run("UPDATE pages SET parent_id = 10 WHERE id = 10")?
+        .done()?;
+    assert!(matches!(
+        db.run("UPDATE pages SET id = 20 WHERE id = 10")?.done(),
+        Err(DatabaseError::ForeignKeyViolation(name)) if name == "pages_fk_1"
+    ));
+    db.run("UPDATE pages SET id = 20, parent_id = 20 WHERE id = 10")?
+        .done()?;
+    assert_eq!(
+        select_rows(&mut db, "SELECT id, parent_id FROM pages ORDER BY id")?,
+        vec![
+            vec![DataValue::Int32(2), DataValue::Int32(20)],
+            vec![DataValue::Int32(3), DataValue::Int32(2)],
+            vec![DataValue::Int32(4), DataValue::Int32(2)],
+            vec![DataValue::Int32(20), DataValue::Int32(20)],
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_write_aborts_the_session_transaction() -> Result<(), DatabaseError> {
+    let dir = TempDir::new().unwrap();
+    let mut db = open(&dir)?;
+
+    // KipData/KiteSQL#462: a failed write aborts the transaction (PostgreSQL-like).
+    // MySQL would keep the transaction open after the failed statement.
+    db.ddl("CREATE TABLE t (id INT PRIMARY KEY)")?;
+    db.run("INSERT INTO t VALUES (1)")?.done()?;
+
+    {
+        let mut session = db.session();
+        session.run("BEGIN")?.done()?;
+        session.run("INSERT INTO t VALUES (2)")?.done()?;
+        assert!(session.run("INSERT INTO t VALUES (1)")?.done().is_err());
+        assert!(matches!(
+            session.run("INSERT INTO t VALUES (3)"),
+            Err(DatabaseError::TransactionAborted)
+        ));
+        assert!(matches!(
+            session.run("COMMIT"),
+            Err(DatabaseError::TransactionAborted)
+        ));
+    }
+    assert_eq!(
+        select_rows(&mut db, "SELECT id FROM t ORDER BY id")?,
+        vec![vec![DataValue::Int32(1)]]
+    );
+
+    {
+        let mut session = db.session();
+        session.run("BEGIN")?.done()?;
+        session.run("INSERT INTO t VALUES (4)")?.done()?;
+        assert!(session.run("INSERT INTO t VALUES (1)")?.done().is_err());
+        session.run("ROLLBACK")?.done()?;
+    }
+    assert_eq!(
+        select_rows(&mut db, "SELECT id FROM t ORDER BY id")?,
+        vec![vec![DataValue::Int32(1)]]
     );
     Ok(())
 }

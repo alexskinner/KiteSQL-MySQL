@@ -62,11 +62,23 @@ Pinned to [KipData/KiteSQL](https://github.com/KipData/KiteSQL) `main` (`5f6e42e
 | `hook-functions` | Fork-only trait methods (`accepts_any_args`, `return_type_for`) kept for the fork build; nothing in the default build needs it any more | none: `GREATEST`/`LEAST` and `ROUND` over any type now use variadic and `Any` overloads ([#423](https://github.com/KipData/KiteSQL/pull/423)) |
 | `hook-collation` | `utf8mb4_0900_ai_ci` text comparison keys | Dialect collation hooks (`text_collation` / binary-collation detection) |
 | `hook-diagnostics` | MySQL warning/error codes (e.g. 1365) and statement policies | Diagnostics / `map_diagnostic` / `StatementPolicy` hooks ([#432](https://github.com/KipData/KiteSQL/pull/432) was closed unmerged; the engine reports no warnings) |
-| `hook-upsert` | `ON DUPLICATE KEY UPDATE` and MySQL affected-row counts | Upsert dialect hooks (upstream [#408](https://github.com/KipData/KiteSQL/pull/408) was closed unmerged; `ON DUPLICATE KEY UPDATE` is rejected upstream, and no PR is open) |
+| `hook-upsert` | `ON DUPLICATE KEY UPDATE` → `ON CONFLICT DO UPDATE` (empty target); `VALUES(col)` / insert row alias → `EXCLUDED.col` | Core upsert on [alexskinner/KiteSQL `feat/upsert-on-conflict`](https://github.com/alexskinner/KiteSQL/tree/feat/upsert-on-conflict) @ `7de8841` (based on KipData `5f6e42ee`; draft upstream PR pending). Without that branch, KipData main still rejects `ON CONFLICT` / `ON DUPLICATE KEY UPDATE`. |
 
 Build with the `async` feature against KiteSQL's async storage API (SlateDB, `kite_sql/async`): `install_mysql_functions` is then an `async fn` (`install_mysql_functions(&mut db).await`), because `Database::load` is a future there. The `async` feature excludes the sync storages and cannot be combined with `lmdb`/`rocksdb`.
 
-Optional `hook-*` features keep the MySQL-side code paths ready; enabling them against current upstream `main` will not compile until the corresponding hooks land. Statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) is likewise waiting on upstream and is not exposed yet. User-defined aggregates ([#437](https://github.com/KipData/KiteSQL/pull/437)) work under the MySQL dialect; this crate does not register any itself, so register one with `Database::load(CatalogKind::AggFunction(..))` (see `tests/mysql_udaf.rs`).
+Optional `hook-*` features keep the MySQL-side code paths ready. `hook-collation` / `hook-diagnostics` / `hook-functions` still need upstream APIs that are not on KipData main. `hook-upsert` compiles against KipData main (the rewrite uses only sqlparser) but **executes** only when `kite_sql` is the upsert branch above; CI's upsert job patches the dependency and runs `tests/slt_upsert.rs`. Locally:
+
+```toml
+# .cargo/config.toml (or Cargo.toml [patch])
+[patch."https://github.com/KipData/KiteSQL"]
+kite_sql = { git = "https://github.com/alexskinner/KiteSQL", rev = "7de884111732afc1d1ca0a66409d06853342d446" }
+```
+
+```bash
+cargo test --features hook-upsert --test slt_upsert
+```
+
+Statement undo-log support (draft [#431](https://github.com/KipData/KiteSQL/pull/431), open) is likewise waiting on upstream and is not exposed yet. User-defined aggregates ([#437](https://github.com/KipData/KiteSQL/pull/437)) work under the MySQL dialect; this crate does not register any itself, so register one with `Database::load(CatalogKind::AggFunction(..))` (see `tests/mysql_udaf.rs`).
 
 ## Features
 
@@ -149,6 +161,14 @@ KiteSQL foreign keys ([#450](https://github.com/KipData/KiteSQL/pull/450), [#453
 
 Division by zero and numeric truncation generate MySQL-compatible warning codes (1365).
 
+### ON DUPLICATE KEY UPDATE (`hook-upsert`)
+
+With `hook-upsert` and kite_sql's `feat/upsert-on-conflict` branch, `INSERT ... ON DUPLICATE KEY UPDATE` is lowered to `INSERT ... ON CONFLICT DO UPDATE` with an empty conflict target (any primary or unique key). `VALUES(col)` and the MySQL 8 insert row alias (`AS new`) become `EXCLUDED.col`. Unqualified SET columns read the existing row.
+
+Supported for my application's common upserts (primary / unique conflicts, `VALUES()`, row alias, updating a primary key, same-statement multi-row conflicts). Clear errors for: insert row-alias column lists (`AS n (a, b, c)`), SET assignments that read a column assigned earlier in the same clause (MySQL left-to-right; kite_sql does not), and the core's rejected forms (`DO NOTHING`, `DO UPDATE WHERE`, `INSERT ... SELECT` from the target table).
+
+**Affected rows:** kite_sql reports **1 per input row**. MySQL's 1 (insert) / 2 (changed update) / 0 (unchanged update) needs a core change and is not provided here.
+
 ## Limitations
 
 Not yet modeled, or gated on upstream hooks:
@@ -157,7 +177,9 @@ Not yet modeled, or gated on upstream hooks:
 - Accent folding in `LIKE`
 - Per-column collation metadata beyond "byte-wise or not"
 - Error 1267 (illegal mix of collations) outside `LIKE`
-- `ON DUPLICATE KEY UPDATE` (`hook-upsert`)
+- MySQL affected-row counts for `ON DUPLICATE KEY UPDATE` (0 / 1 / 2); kite_sql reports 1 per input row (`hook-upsert`)
+- Left-to-right SET chains that read a column assigned earlier in the same `ON DUPLICATE KEY UPDATE` clause (`hook-upsert` rejects them)
+- Insert row-alias column lists `AS alias (c1, c2, …)` with `ON DUPLICATE KEY UPDATE`
 - Declared display types (`bit(1)`, `mediumtext`) in `DESCRIBE`
 - Statement undo log (draft #431)
 - `ON UPDATE` cannot change a child primary key column (including `CASCADE`); self-referencing `ON UPDATE SET NULL` / `SET DEFAULT` are unsupported; `REPLACE` treats `ON UPDATE` actions as `RESTRICT`

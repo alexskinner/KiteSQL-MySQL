@@ -8,6 +8,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # alexskinner/KiteSQL feat/upsert-on-conflict tip used by the upsert job.
+  KITESQL_UPSERT_REV: 7de884111732afc1d1ca0a66409d06853342d446
 
 jobs:
   fmt:
@@ -28,8 +30,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      # Default features only: optional hook-* features need upstream APIs that are not on main yet.
+      # Default features only: optional hook-* features need upstream APIs that are not on main yet
+      # (hook-upsert compiles here but is exercised in test-upsert against the upsert core branch).
       - run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy with hook-upsert (sqlparser rewrite only)
+        run: cargo clippy --all-targets --features hook-upsert -- -D warnings
 
   test:
     name: Test
@@ -39,3 +44,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
       - run: cargo test --test slt_default
+
+  test-upsert:
+    name: Test hook-upsert
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Patch kite_sql to feat/upsert-on-conflict
+        run: |
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<EOF
+          [patch."https://github.com/KipData/KiteSQL"]
+          kite_sql = { git = "https://github.com/alexskinner/KiteSQL", rev = "${KITESQL_UPSERT_REV}" }
+          EOF
+          # Heredoc body is indented with the script; strip that for Cargo.
+          sed -i 's/^[[:space:]]*//' .cargo/config.toml
+          echo "Patched kite_sql -> alexskinner/KiteSQL@${KITESQL_UPSERT_REV}"
+          cat .cargo/config.toml
+      - run: cargo clippy --all-targets --features hook-upsert -- -D warnings
+      - run: cargo test --features hook-upsert --test slt_upsert
+      - run: "cargo test --features hook-upsert upsert::"

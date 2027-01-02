@@ -17,19 +17,23 @@ categories = ["development-tools", "database"]
 # DataTypeMapper, SqlParser::with_set_autocommit, prefix indexes, function lookup by
 # implicit cast with Any and variadic parameters, user-defined aggregates,
 # foreign_key_creates_index, ON DELETE/UPDATE CASCADE SET NULL SET DEFAULT). Optional
-# hook-* features keep MySQL behaviour that still needs upstream APIs; enabling them
-# against current main will not compile until those hooks land (see README "Upstream status").
+# hook-* features keep MySQL behaviour that still needs upstream (or fork) APIs.
+# hook-upsert compiles against KipData main (sqlparser-only rewrite) but needs the
+# alexskinner/KiteSQL feat/upsert-on-conflict branch to execute; see README.
 default = []
 # Build against KipData/KiteSQL with its async storage API (SlateDB); turns install_mysql_functions into an async fn.
 async = ["kite_sql/async"]
 hook-functions = []
 hook-collation = []
 hook-diagnostics = []
+# Lowers INSERT ... ON DUPLICATE KEY UPDATE to ON CONFLICT DO UPDATE.
 hook-upsert = []
 
 [dependencies]
 # Pinned to KipData/KiteSQL main (pluggable SqlDialect / DynDialect, dialect-owned
 # parsing, comparison coercion, session autocommit, prefix indexes, foreign keys).
+# For hook-upsert execution/tests, patch to alexskinner/KiteSQL rev
+# 7de884111732afc1d1ca0a66409d06853342d446 (feat/upsert-on-conflict); CI does this.
 kite_sql = { git = "https://github.com/KipData/KiteSQL", rev = "5f6e42eeedb01fa53c7402e34ced657e450e3ffb", default-features = false, features = ["parser", "decimal"] }
 sqlparser = { version = "0.61", default-features = false, features = ["std", "visitor"] }
 ordered-float = "4.6"

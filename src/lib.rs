@@ -41,6 +41,8 @@ pub mod auto_increment;
 pub mod collation;
 pub mod functions;
 mod truthiness;
+#[cfg(feature = "hook-upsert")]
+mod upsert;
 pub use functions::MySqlFunctions;
 
 use kite_sql::dialect::{ComputeTypes, SqlDialect};
@@ -306,6 +308,8 @@ impl MySqlDialect {
         if let Statement::CreateTable(create) = stmt {
             auto_increment::rewrite_create_table(create)?;
         }
+        #[cfg(feature = "hook-upsert")]
+        upsert::rewrite_on_duplicate_key_update(stmt)?;
 
         let _ = visit_expressions_mut(stmt, |expr| {
             associate_integer_divide(expr);

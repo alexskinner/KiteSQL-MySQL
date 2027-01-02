@@ -82,8 +82,8 @@ fn mysql_db(dir: &Path) -> Result<MysqlSlt, DatabaseError> {
 }
 
 /// Suites exercised on every CI run (default feature set / upstream main).
-/// Suites that need gated hooks (collation, identity, numeric typing, upsert, …)
-/// stay under `tests/slt_mysql/` but are not listed here until those hooks land.
+/// Suites that need gated hooks (collation, upsert, …) stay under
+/// `tests/slt_mysql/` and run from feature-gated test binaries (see `slt_upsert`).
 const DEFAULT_SLT: &[&str] = &[
     "tests/slt_mysql/backticks.slt",
     "tests/slt_mysql/tinyint_1.slt",

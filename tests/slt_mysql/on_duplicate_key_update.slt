@@ -1,4 +1,6 @@
-# ON DUPLICATE KEY UPDATE tests for MySQL compatibility
+# ON DUPLICATE KEY UPDATE tests for MySQL compatibility (`hook-upsert`).
+# Requires kite_sql feat/upsert-on-conflict; affected-row counts are 1 per input
+# row (kite_sql), not MySQL's 1/2/0. See README.
 
 statement ok
 DROP TABLE IF EXISTS t
@@ -10,7 +12,7 @@ CREATE TABLE t (id INT PRIMARY KEY, value INT)
 statement ok
 INSERT INTO t VALUES (1, 10)
 
-# 2 affected rows on update
+# Update on conflict (kite_sql reports 1 affected row, not MySQL's 2)
 statement ok
 INSERT INTO t VALUES (1, 20) ON DUPLICATE KEY UPDATE value = 20
 
@@ -94,7 +96,7 @@ SELECT * FROM t
 ----
 1 300
 
-# Test 6: No conflict - should insert normally (affected rows = 1)
+# Test 6: No conflict - should insert normally
 statement ok
 DROP TABLE IF EXISTS t
 
@@ -203,7 +205,7 @@ SELECT * FROM config_test
 ----
 uuid-1 system debug_mode true
 
-# Test 12: Update with no value changes (affected rows = 0)
+# Test 12: Update with no value changes (row stays the same)
 statement ok
 DROP TABLE IF EXISTS no_change_test
 

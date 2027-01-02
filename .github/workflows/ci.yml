@@ -56,14 +56,14 @@ jobs:
       - name: Patch kite_sql to feat/upsert-on-conflict
         run: |
           mkdir -p .cargo
-          cat >> .cargo/config.toml <<EOF
+          cat > .cargo/config.toml <<EOF
           [patch."https://github.com/KipData/KiteSQL"]
           kite_sql = { git = "https://github.com/alexskinner/KiteSQL", rev = "${KITESQL_UPSERT_REV}" }
           EOF
-          # Strip accidental leading whitespace from the heredoc body.
+          # Heredoc body is indented with the script; strip that for Cargo.
           sed -i 's/^[[:space:]]*//' .cargo/config.toml
           echo "Patched kite_sql -> alexskinner/KiteSQL@${KITESQL_UPSERT_REV}"
           cat .cargo/config.toml
       - run: cargo clippy --all-targets --features hook-upsert -- -D warnings
       - run: cargo test --features hook-upsert --test slt_upsert
-      - run: cargo test --features hook-upsert upsert::
+      - run: "cargo test --features hook-upsert upsert::"
